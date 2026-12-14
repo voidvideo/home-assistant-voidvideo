@@ -1,0 +1,538 @@
+"""Real-time WebSocket coordinator and client manager for VoidVideo."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import logging
+import time
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from voidvideo_client import AsyncVoidVideoClient, ProtocolError, TransportError
+
+from .const import (
+    CONF_EMIT_SCENE_EVENTS,
+    CONF_TELEMETRY_INTERVAL,
+    CONF_USE_TLS,
+    DEFAULT_EMIT_SCENE_EVENTS,
+    DEFAULT_PORT,
+    DEFAULT_TELEMETRY_INTERVAL,
+    EOTF_LABELS,
+    EVENT_VOIDVIDEO,
+    THROTTLED_TOPICS,
+    TOPIC_DEVICE_HASH,
+    TOPIC_EVENT_CAPTURE,
+    TOPIC_EVENT_DISPLAY_OP,
+    TOPIC_PLUGINS_CATALOG,
+    TOPIC_RELEASE_IDENTITY,
+    TOPIC_SCREEN_PRESETS,
+    TOPIC_SETTING_SLOTS,
+    TOPIC_SIGNAL_ASPECT_RATIO,
+    TOPIC_SIGNAL_CONTENT,
+    TOPIC_SIGNAL_SCENE_CHANGE,
+    TOPIC_SYSTEM,
+    TOPIC_UI_TOAST,
+)
+from .protocol import core_command_action, plugin_slot_action, power_action, setting_slot_action
+
+_LOGGER = logging.getLogger(__name__)
+
+_BACKOFF_INITIAL = 1.0
+_BACKOFF_MAX = 30.0
+
+Listener = Callable[[], None]
+
+
+def build_base_url(host: str, port: int = DEFAULT_PORT, use_tls: bool = False) -> str:
+    """Build the processor HTTP origin URL."""
+    scheme = "https" if use_tls else "http"
+    cleaned = host.strip().removeprefix("http://").removeprefix("https://").rstrip("/")
+    if ":" in cleaned and not cleaned.startswith("["):
+        return f"{scheme}://{cleaned}"
+    return f"{scheme}://{cleaned}:{port}"
+
+
+def format_signal_mode(content: Mapping[str, Any] | None) -> str:
+    """Format `state/signal/content` into a stable human-readable signal format."""
+    if not content:
+        return "No Signal"
+    if content.get("lldv_active"):
+        return "Dolby Vision (LLDV)"
+    eotf = content.get("eotf_type")
+    if isinstance(eotf, int):
+        return EOTF_LABELS.get(eotf, f"Unknown ({eotf})")
+    return "Unknown"
+
+
+class VoidVideoCoordinator:
+    """Maintains a live push WebSocket connection and owner contract cache."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.base_url = build_base_url(
+            entry.data[CONF_HOST],
+            entry.data.get(CONF_PORT, DEFAULT_PORT),
+            entry.data.get(CONF_USE_TLS, False),
+        )
+        self.client: AsyncVoidVideoClient | None = None
+        self.connected = False
+        self.data: dict[str, Any] = {}
+        self.owner_contracts: dict[str, Any] = {}
+        self._listeners: dict[str, set[Listener]] = {}
+        self._global_listeners: set[Listener] = set()
+        self._last_throttled_dispatch: dict[str, float] = {}
+        self._ws_task: asyncio.Task[None] | None = None
+        self._initial_ready = asyncio.Event()
+        self._stopped = False
+
+    @property
+    def telemetry_interval(self) -> float:
+        return float(self.entry.options.get(CONF_TELEMETRY_INTERVAL, DEFAULT_TELEMETRY_INTERVAL))
+
+    @property
+    def emit_scene_events(self) -> bool:
+        return bool(self.entry.options.get(CONF_EMIT_SCENE_EVENTS, DEFAULT_EMIT_SCENE_EVENTS))
+
+    @property
+    def device_id(self) -> str:
+        """Stable unique identifier for the connected VoidVideo processor."""
+        hash_rec = self.get_topic(TOPIC_DEVICE_HASH)
+        if isinstance(hash_rec, Mapping) and isinstance(hash_rec.get("device_hash"), str):
+            val = hash_rec["device_hash"].strip()
+            if val:
+                return val
+        if self.entry.unique_id:
+            return self.entry.unique_id
+        return self.entry.entry_id
+
+    @property
+    def device_version(self) -> str | None:
+        system = self.get_topic(TOPIC_SYSTEM)
+        if isinstance(system, Mapping) and isinstance(system.get("version"), str):
+            return system["version"]
+        release = self.get_topic(TOPIC_RELEASE_IDENTITY)
+        if isinstance(release, Mapping) and isinstance(release.get("manifest_id"), str):
+            return release["manifest_id"]
+        return None
+
+    async def async_start(self) -> None:
+        """Initialize the async client, sync live contracts, and start the WS loop."""
+        session = async_get_clientsession(self.hass)
+        # Construct in executor so loading bundled schema JSON never blocks the event loop.
+        self.client = await self.hass.async_add_executor_job(
+            lambda: AsyncVoidVideoClient(self.base_url, session=session)
+        )
+        await self._sync_and_fetch_metadata()
+        self._stopped = False
+        self._ws_task = self.entry.async_create_background_task(
+            self.hass,
+            self._ws_loop(),
+            name=f"voidvideo_ws_{self.entry.entry_id}",
+        )
+        # Wait briefly for initial hydration so entities start with live values.
+        try:
+            await asyncio.wait_for(self._initial_ready.wait(), timeout=10.0)
+        except TimeoutError:
+            _LOGGER.warning(
+                "Timed out waiting for initial VoidVideo WebSocket hydration from %s; "
+                "retrying in background",
+                self.base_url,
+            )
+
+    async def async_stop(self) -> None:
+        """Stop background streaming and close owned client resources."""
+        self._stopped = True
+        if self._ws_task is not None:
+            self._ws_task.cancel()
+            try:
+                await self._ws_task
+            except asyncio.CancelledError:
+                pass
+            self._ws_task = None
+        if self.client is not None:
+            await self.client.aclose()
+            self.client = None
+        self.connected = False
+
+    async def _sync_and_fetch_metadata(self) -> None:
+        """Sync live OpenAPI/AsyncAPI contracts and owner UI choices from the processor."""
+        assert self.client is not None
+        await self.client.sync_contracts()
+        try:
+            contracts = await self.client.get_json("/api/v1/contracts")
+            if isinstance(contracts, dict):
+                self.owner_contracts = contracts
+        except (TransportError, ProtocolError) as err:
+            _LOGGER.debug("Could not fetch /api/v1/contracts from %s: %s", self.base_url, err)
+
+    async def _ws_loop(self) -> None:
+        """Maintain a persistent WebSocket stream with exponential reconnect backoff."""
+        backoff = _BACKOFF_INITIAL
+        while not self._stopped:
+            assert self.client is not None
+            try:
+                async with self.client.events() as stream:
+                    hydrated = await stream.hydrate()
+                    self.data = {k: copy.deepcopy(v) for k, v in hydrated.items()}
+                    self.connected = True
+                    backoff = _BACKOFF_INITIAL
+                    self._initial_ready.set()
+                    self._notify_all()
+                    async for event in stream:
+                        await self._handle_event(event)
+            except asyncio.CancelledError:
+                raise
+            except ProtocolError as err:
+                _LOGGER.warning(
+                    "VoidVideo protocol/contract mismatch on %s (%s); refreshing contracts",
+                    self.base_url,
+                    err,
+                )
+                self._mark_disconnected()
+                try:
+                    await self._sync_and_fetch_metadata()
+                except (TransportError, ProtocolError) as sync_err:
+                    _LOGGER.debug("Contract refresh failed: %s", sync_err)
+            except (TransportError, OSError) as err:
+                _LOGGER.warning("VoidVideo WebSocket disconnected (%s): %s", self.base_url, err)
+                self._mark_disconnected()
+            except Exception:
+                _LOGGER.exception(
+                    "Unexpected error in VoidVideo WebSocket loop (%s)", self.base_url
+                )
+                self._mark_disconnected()
+
+            if self._stopped:
+                break
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2.0, _BACKOFF_MAX)
+
+    def _mark_disconnected(self) -> None:
+        if self.connected:
+            self.connected = False
+            self._notify_all()
+
+    async def _handle_event(self, event: Mapping[str, Any]) -> None:
+        kind = event.get("type")
+        topic = event.get("topic")
+        if not isinstance(topic, str):
+            return
+
+        previous = self.data.get(topic)
+        if kind in {"state.snapshot", "state.updated"}:
+            payload = copy.deepcopy(event.get("data"))
+            self.data[topic] = payload
+            self._emit_automation_events(topic, previous, payload)
+            if topic == TOPIC_PLUGINS_CATALOG:
+                # Plugins reloaded/changed; refresh owner choice lists & contracts asynchronously.
+                self.hass.async_create_task(self._refresh_contracts_bg())
+        elif kind in {"state.unavailable", "state.removed"}:
+            self.data.pop(topic, None)
+            self._emit_automation_events(topic, previous, None)
+        else:
+            return
+
+        if topic in THROTTLED_TOPICS:
+            now = time.monotonic()
+            last = self._last_throttled_dispatch.get(topic, 0.0)
+            if now - last < self.telemetry_interval:
+                return
+            self._last_throttled_dispatch[topic] = now
+        self._notify_topic(topic)
+
+    async def _refresh_contracts_bg(self) -> None:
+        try:
+            await self._sync_and_fetch_metadata()
+            self._notify_all()
+        except (TransportError, ProtocolError) as err:
+            _LOGGER.debug("Background contract refresh skipped: %s", err)
+
+    def _fire_event(self, event_kind: str, payload: dict[str, Any]) -> None:
+        self.hass.bus.async_fire(
+            EVENT_VOIDVIDEO,
+            {
+                "entry_id": self.entry.entry_id,
+                "device_id": self.device_id,
+                "kind": event_kind,
+                **payload,
+            },
+        )
+
+    def _emit_automation_events(self, topic: str, previous: Any, current: Any) -> None:
+        if topic == TOPIC_UI_TOAST and isinstance(current, Mapping):
+            self._fire_event(
+                "toast",
+                {
+                    "category": current.get("category", "info"),
+                    "message": current.get("message", ""),
+                },
+            )
+            return
+        if topic == TOPIC_EVENT_CAPTURE and isinstance(current, Mapping):
+            self._fire_event("capture", {"data": dict(current)})
+            return
+        if topic == TOPIC_EVENT_DISPLAY_OP and isinstance(current, Mapping):
+            self._fire_event("display_operation", {"data": dict(current)})
+            return
+        if topic == TOPIC_SIGNAL_SCENE_CHANGE and self.emit_scene_events:
+            self._fire_event("scene_change", {"data": current})
+            return
+        if topic == TOPIC_SIGNAL_ASPECT_RATIO and isinstance(current, Mapping):
+            old_snap = previous.get("snap_aspect_ratio") if isinstance(previous, Mapping) else None
+            new_snap = current.get("snap_aspect_ratio")
+            old_locked = bool(previous.get("locked")) if isinstance(previous, Mapping) else None
+            new_locked = bool(current.get("locked"))
+            if (old_snap != new_snap or old_locked != new_locked) and current.get(
+                "snap_value_valid"
+            ):
+                self._fire_event(
+                    "aspect_ratio_changed",
+                    {
+                        "aspect_ratio": new_snap,
+                        "previous_aspect_ratio": old_snap,
+                        "measured_aspect_ratio": current.get("measured_aspect_ratio"),
+                        "locked": new_locked,
+                        "frame_width": current.get("frame_width"),
+                        "frame_height": current.get("frame_height"),
+                    },
+                )
+            return
+        if topic == TOPIC_SIGNAL_CONTENT:
+            old_fmt = format_signal_mode(previous if isinstance(previous, Mapping) else None)
+            new_fmt = format_signal_mode(current if isinstance(current, Mapping) else None)
+            if old_fmt != new_fmt:
+                self._fire_event(
+                    "signal_format_changed",
+                    {
+                        "format": new_fmt,
+                        "previous_format": old_fmt,
+                        "hdr": bool(
+                            isinstance(current, Mapping)
+                            and (
+                                current.get("lldv_active")
+                                or (
+                                    isinstance(current.get("eotf_type"), int)
+                                    and current["eotf_type"] > 0
+                                )
+                            )
+                        ),
+                        "lldv": bool(isinstance(current, Mapping) and current.get("lldv_active")),
+                        "width": current.get("frame_width")
+                        if isinstance(current, Mapping)
+                        else None,
+                        "height": current.get("frame_height")
+                        if isinstance(current, Mapping)
+                        else None,
+                        "frame_rate": current.get("frame_rate")
+                        if isinstance(current, Mapping)
+                        else None,
+                    },
+                )
+            return
+        if topic == TOPIC_SETTING_SLOTS and isinstance(current, Mapping):
+            old_slot = previous.get("active_slot") if isinstance(previous, Mapping) else None
+            new_slot = current.get("active_slot")
+            if old_slot != new_slot and new_slot is not None:
+                slot_name = ""
+                for summary in current.get("slots", []):
+                    if isinstance(summary, Mapping) and summary.get("slot") == new_slot:
+                        slot_name = str(summary.get("name", ""))
+                        break
+                self._fire_event(
+                    "setting_slot_changed",
+                    {"slot": new_slot, "previous_slot": old_slot, "name": slot_name},
+                )
+            return
+        if topic == TOPIC_SCREEN_PRESETS and isinstance(current, Mapping):
+            old_id = previous.get("selected_id") if isinstance(previous, Mapping) else None
+            new_id = current.get("selected_id")
+            if old_id != new_id:
+                preset_name = ""
+                cur_preset = current.get("current")
+                if isinstance(cur_preset, Mapping):
+                    preset_name = str(cur_preset.get("name", ""))
+                self._fire_event(
+                    "screen_preset_changed",
+                    {"preset_id": new_id, "previous_preset_id": old_id, "name": preset_name},
+                )
+
+    def add_topic_listener(
+        self, topics: tuple[str, ...] | None, listener: Listener
+    ) -> Callable[[], None]:
+        """Subscribe an entity callback to one or more bus topics (or all topics if None)."""
+        if topics is None:
+            self._global_listeners.add(listener)
+
+            def _remove_global() -> None:
+                self._global_listeners.discard(listener)
+
+            return _remove_global
+
+        for topic in topics:
+            self._listeners.setdefault(topic, set()).add(listener)
+
+        def _remove() -> None:
+            for topic in topics:
+                bucket = self._listeners.get(topic)
+                if bucket is not None:
+                    bucket.discard(listener)
+
+        return _remove
+
+    def _notify_topic(self, topic: str) -> None:
+        for listener in tuple(self._listeners.get(topic, ())):
+            listener()
+        for listener in tuple(self._global_listeners):
+            listener()
+
+    def _notify_all(self) -> None:
+        seen: set[Listener] = set()
+        for bucket in self._listeners.values():
+            for listener in tuple(bucket):
+                if listener not in seen:
+                    seen.add(listener)
+                    listener()
+        for listener in tuple(self._global_listeners):
+            if listener not in seen:
+                seen.add(listener)
+                listener()
+
+    def get_topic(self, topic: str) -> Any:
+        return self.data.get(topic)
+
+    def get_field(self, topic: str, field: str, default: Any = None) -> Any:
+        record = self.data.get(topic)
+        if isinstance(record, Mapping):
+            return record.get(field, default)
+        return default
+
+    def field_choices(self, topic: str, field: str | None = None) -> list[tuple[Any, str]]:
+        """Read `(wire_value, label)` pairs from `/api/v1/contracts` metadata."""
+        schemas = self.owner_contracts.get("config_schemas")
+        if not isinstance(schemas, list):
+            return []
+        for schema in schemas:
+            if not isinstance(schema, Mapping) or schema.get("topic") != topic:
+                continue
+            if field is None:
+                meta = schema.get("root_metadata")
+            else:
+                meta = (schema.get("field_metadata") or {}).get(field)
+            if not isinstance(meta, Mapping):
+                continue
+            choices = meta.get("offered_choices")
+            if not isinstance(choices, list):
+                continue
+            result: list[tuple[Any, str]] = []
+            for item in choices:
+                if not isinstance(item, Mapping) or item.get("disabled"):
+                    continue
+                value = item.get("value")
+                label = str(item.get("label") or value)
+                result.append((value, label))
+            return result
+        return []
+
+    def field_range(
+        self, topic: str, field: str
+    ) -> tuple[float | None, float | None, float | None]:
+        """Read `(minimum, maximum, increment)` from `/api/v1/contracts` field rules."""
+        schemas = self.owner_contracts.get("config_schemas")
+        if not isinstance(schemas, list):
+            return (None, None, None)
+        for schema in schemas:
+            if not isinstance(schema, Mapping) or schema.get("topic") != topic:
+                continue
+            rules = (schema.get("fields") or {}).get(field)
+            if isinstance(rules, Mapping):
+                return (rules.get("minimum"), rules.get("maximum"), rules.get("increment"))
+        return (None, None, None)
+
+    def _require_client(self) -> AsyncVoidVideoClient:
+        if self.client is None:
+            raise HomeAssistantError("VoidVideo client is not initialized")
+        return self.client
+
+    async def async_patch_setting(self, section: str, patch: Mapping[str, Any]) -> dict[str, Any]:
+        """Patch a configuration section through the processor HTTP API."""
+        client = self._require_client()
+        try:
+            return await client.patch_section(section, patch)
+        except (TransportError, ProtocolError) as err:
+            raise HomeAssistantError(f"Failed to update {section}: {err}") from err
+
+    async def async_setting_slot(self, operation: str, slot: int, name: str = "") -> dict[str, Any]:
+        """Invoke `service/setting-slots/mutate` (`select`, `save`, `load`, `clear`, `rename`)."""
+        client = self._require_client()
+        try:
+            return await client.request_action(setting_slot_action(operation, slot, name))
+        except (TransportError, ProtocolError) as err:
+            raise HomeAssistantError(f"Setting slot {operation} failed: {err}") from err
+
+    async def async_select_plugin_slot(self, slot_id: str, selected: str) -> dict[str, Any]:
+        """Switch an exclusive plugin slot (for example `tone_mapping`)."""
+        client = self._require_client()
+        try:
+            return await client.request_action(plugin_slot_action(slot_id, selected))
+        except (TransportError, ProtocolError) as err:
+            raise HomeAssistantError(f"Plugin slot {slot_id} change failed: {err}") from err
+
+    async def async_select_screen_preset(self, preset_id: str) -> dict[str, Any]:
+        """Select a Screen Preset by ID."""
+        client = self._require_client()
+        try:
+            return await client.select_screen_preset(preset_id)
+        except (TransportError, ProtocolError) as err:
+            raise HomeAssistantError(f"Screen preset selection failed: {err}") from err
+
+    async def async_power_action(self, action: str) -> dict[str, Any]:
+        """Invoke `service/system/power` (`restart`, `shutdown`, or `quit`)."""
+        client = self._require_client()
+        try:
+            return await client.request_action(power_action(action))
+        except (TransportError, ProtocolError) as err:
+            raise HomeAssistantError(f"Power action '{action}' failed: {err}") from err
+
+    async def async_post_command(self, category: str, action: str) -> dict[str, Any]:
+        """Dispatch a `POST /api/v1/actions/{category}/{action}` command."""
+        client = self._require_client()
+        try:
+            return await client.post_command(category, action)
+        except (TransportError, ProtocolError) as err:
+            raise HomeAssistantError(f"Command {category}/{action} failed: {err}") from err
+
+    async def async_core_command(self, topic: str, payload: Any = None) -> dict[str, Any]:
+        """Publish a core command topic through `POST /api/v1/actions`."""
+        client = self._require_client()
+        try:
+            return await client.request_action(core_command_action(topic, payload))
+        except (TransportError, ProtocolError) as err:
+            raise HomeAssistantError(f"Core command '{topic}' failed: {err}") from err
+
+    async def async_invoke_action(self, action: Mapping[str, Any]) -> dict[str, Any]:
+        """Dispatch a raw owner action through `POST /api/v1/actions`."""
+        client = self._require_client()
+        try:
+            return await client.request_action(action)
+        except (TransportError, ProtocolError) as err:
+            raise HomeAssistantError(f"Owner action failed: {err}") from err
+
+    async def async_post_endpoint(
+        self, path: str, body: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """POST to a specific webserver action endpoint (display mode, gamma reset, reload)."""
+        client = self._require_client()
+        try:
+            result = await client._request_json(
+                "POST", path, json_body=dict(body) if body else None
+            )
+            return result if isinstance(result, dict) else {"result": result}
+        except (TransportError, ProtocolError) as err:
+            raise HomeAssistantError(f"POST {path} failed: {err}") from err

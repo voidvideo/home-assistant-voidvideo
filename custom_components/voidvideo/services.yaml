@@ -1,0 +1,200 @@
+patch_setting:
+  name: Patch setting
+  description: Patch any core or plugin configuration section on VoidVideo.
+  fields:
+    section:
+      name: Section
+      description: Configuration topic suffix (for example display, hdr, video, zoom, tonemap, black_bars).
+      required: true
+      example: display
+      selector:
+        text:
+    data:
+      name: Patch data
+      description: Mapping of configuration field names to new values.
+      required: true
+      example:
+        white_level: 150.0
+      selector:
+        object:
+    entry_id:
+      name: Config entry ID
+      description: Optional target processor config entry ID when multiple processors are configured.
+      required: false
+      selector:
+        text:
+
+select_setting_slot:
+  name: Select setting slot
+  description: Activate Setting Slot 0-9 (loads if populated, or snapshots current settings if empty).
+  fields:
+    slot:
+      name: Slot
+      description: Slot number from 0 to 9.
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 0
+          max: 9
+          mode: box
+    entry_id:
+      name: Config entry ID
+      required: false
+      selector:
+        text:
+
+save_setting_slot:
+  name: Save setting slot
+  description: Snapshot current Video, SDR, and HDR settings into Setting Slot 0-9.
+  fields:
+    slot:
+      name: Slot
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 0
+          max: 9
+          mode: box
+    entry_id:
+      name: Config entry ID
+      required: false
+      selector:
+        text:
+
+rename_setting_slot:
+  name: Rename setting slot
+  description: Set or clear the custom display name for a populated Setting Slot (up to 32 characters).
+  fields:
+    slot:
+      name: Slot
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 0
+          max: 9
+          mode: box
+    name:
+      name: Name
+      description: Custom slot name (empty string clears the name).
+      required: true
+      example: HDR Movies
+      selector:
+        text:
+    entry_id:
+      name: Config entry ID
+      required: false
+      selector:
+        text:
+
+clear_setting_slot:
+  name: Clear setting slot
+  description: Clear an inactive Setting Slot (0-9).
+  fields:
+    slot:
+      name: Slot
+      required: true
+      example: 2
+      selector:
+        number:
+          min: 0
+          max: 9
+          mode: box
+    entry_id:
+      name: Config entry ID
+      required: false
+      selector:
+        text:
+
+select_screen_preset:
+  name: Select screen preset
+  description: Activate a configured VoidVideo Screen Preset by ID.
+  fields:
+    preset_id:
+      name: Preset ID
+      required: true
+      example: scope
+      selector:
+        text:
+    entry_id:
+      name: Config entry ID
+      required: false
+      selector:
+        text:
+
+set_display_mode:
+  name: Set display mode
+  description: Request an explicit output display resolution and refresh rate.
+  fields:
+    width:
+      name: Width
+      required: true
+      example: 3840
+      selector:
+        number:
+          min: 640
+          max: 16384
+          mode: box
+    height:
+      name: Height
+      required: true
+      example: 2160
+      selector:
+        number:
+          min: 480
+          max: 16384
+          mode: box
+    refresh_rate:
+      name: Refresh rate (Hz)
+      required: true
+      example: 23.976
+      selector:
+        number:
+          min: 10
+          max: 480
+          step: 0.001
+          mode: box
+    entry_id:
+      name: Config entry ID
+      required: false
+      selector:
+        text:
+
+send_command:
+  name: Send command
+  description: Send a command through POST /api/v1/actions/{category}/{action}.
+  fields:
+    category:
+      name: Category
+      required: true
+      example: menu
+      selector:
+        text:
+    action:
+      name: Action
+      required: true
+      example: toggle
+      selector:
+        text:
+    entry_id:
+      name: Config entry ID
+      required: false
+      selector:
+        text:
+
+invoke_action:
+  name: Invoke owner action
+  description: Dispatch a typed owner action payload through POST /api/v1/actions.
+  fields:
+    action:
+      name: Action payload
+      required: true
+      selector:
+        object:
+    entry_id:
+      name: Config entry ID
+      required: false
+      selector:
+        text:

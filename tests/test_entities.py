@@ -1,0 +1,447 @@
+"""Tests for coordinator real-time events, throttling, and entity state/actions."""
+
+from __future__ import annotations
+
+import sys
+import types
+from dataclasses import dataclass
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+
+def _install_ha_stubs() -> None:
+    """Install minimal Home Assistant stubs so unit tests run fast without HA Core."""
+    if "homeassistant" in sys.modules:
+        return
+
+    ha = types.ModuleType("homeassistant")
+    sys.modules["homeassistant"] = ha
+
+    # const
+    const = types.ModuleType("homeassistant.const")
+
+    class Platform(str):
+        BINARY_SENSOR = "binary_sensor"
+        SENSOR = "sensor"
+        SELECT = "select"
+        SWITCH = "switch"
+        NUMBER = "number"
+        BUTTON = "button"
+        REMOTE = "remote"
+
+    class EntityCategory(str):
+        CONFIG = "config"
+        DIAGNOSTIC = "diagnostic"
+
+    class UnitOfFrequency:
+        HERTZ = "Hz"
+
+    class UnitOfTime:
+        MILLISECONDS = "ms"
+
+    const.Platform = Platform
+    const.EntityCategory = EntityCategory
+    const.UnitOfFrequency = UnitOfFrequency
+    const.UnitOfTime = UnitOfTime
+    const.CONF_HOST = "host"
+    const.CONF_PORT = "port"
+    const.CONF_NAME = "name"
+    sys.modules["homeassistant.const"] = const
+
+    # exceptions
+    exc = types.ModuleType("homeassistant.exceptions")
+
+    class HomeAssistantError(Exception):
+        pass
+
+    class ConfigEntryNotReady(HomeAssistantError):
+        pass
+
+    exc.HomeAssistantError = HomeAssistantError
+    exc.ConfigEntryNotReady = ConfigEntryNotReady
+    sys.modules["homeassistant.exceptions"] = exc
+
+    # core
+    core = types.ModuleType("homeassistant.core")
+    core.HomeAssistant = Any
+    core.ServiceCall = Any
+    core.callback = lambda fn: fn
+    sys.modules["homeassistant.core"] = core
+
+    # config_entries
+    ce = types.ModuleType("homeassistant.config_entries")
+
+    class ConfigEntry:
+        def __class_getitem__(cls, item: Any) -> type:
+            return cls
+
+    class ConfigFlow:
+        def __init_subclass__(cls, **kwargs: Any) -> None:
+            pass
+
+    class OptionsFlow:
+        pass
+
+    ce.ConfigEntry = ConfigEntry
+    ce.ConfigFlow = ConfigFlow
+    ce.ConfigFlowResult = dict
+    ce.OptionsFlow = OptionsFlow
+    sys.modules["homeassistant.config_entries"] = ce
+
+    # helpers
+    helpers = types.ModuleType("homeassistant.helpers")
+    sys.modules["homeassistant.helpers"] = helpers
+
+    aiohttp_mod = types.ModuleType("homeassistant.helpers.aiohttp_client")
+    aiohttp_mod.async_get_clientsession = lambda hass: None
+    sys.modules["homeassistant.helpers.aiohttp_client"] = aiohttp_mod
+
+    cv_mod = types.ModuleType("homeassistant.helpers.config_validation")
+    cv_mod.string = str
+    sys.modules["homeassistant.helpers.config_validation"] = cv_mod
+
+    dr_mod = types.ModuleType("homeassistant.helpers.device_registry")
+    dr_mod.DeviceInfo = dict
+    sys.modules["homeassistant.helpers.device_registry"] = dr_mod
+
+    ent_mod = types.ModuleType("homeassistant.helpers.entity")
+
+    class Entity:
+        def async_on_remove(self, func: Any) -> None:
+            pass
+
+        def async_write_ha_state(self) -> None:
+            pass
+
+    ent_mod.Entity = Entity
+    sys.modules["homeassistant.helpers.entity"] = ent_mod
+
+    ep_mod = types.ModuleType("homeassistant.helpers.entity_platform")
+    ep_mod.AddEntitiesCallback = Any
+    sys.modules["homeassistant.helpers.entity_platform"] = ep_mod
+
+    # components
+    comp = types.ModuleType("homeassistant.components")
+    sys.modules["homeassistant.components"] = comp
+
+    @dataclass(frozen=True, kw_only=True)
+    class EntityDescription:
+        key: str
+        name: str | None = None
+        icon: str | None = None
+        device_class: Any = None
+        entity_category: Any = None
+        native_unit_of_measurement: Any = None
+        state_class: Any = None
+        mode: Any = None
+        entity_registry_enabled_default: bool = True
+
+    bs = types.ModuleType("homeassistant.components.binary_sensor")
+    bs.BinarySensorDeviceClass = types.SimpleNamespace(CONNECTIVITY="connectivity", UPDATE="update")
+    bs.BinarySensorEntity = type("BinarySensorEntity", (), {})
+    bs.BinarySensorEntityDescription = EntityDescription
+    sys.modules["homeassistant.components.binary_sensor"] = bs
+
+    sens = types.ModuleType("homeassistant.components.sensor")
+    sens.SensorEntity = type("SensorEntity", (), {})
+    sens.SensorEntityDescription = EntityDescription
+    sens.SensorStateClass = types.SimpleNamespace(
+        MEASUREMENT="measurement", TOTAL_INCREASING="total_increasing"
+    )
+    sys.modules["homeassistant.components.sensor"] = sens
+
+    sel = types.ModuleType("homeassistant.components.select")
+    sel.SelectEntity = type("SelectEntity", (), {})
+    sys.modules["homeassistant.components.select"] = sel
+
+    sw = types.ModuleType("homeassistant.components.switch")
+    sw.SwitchEntity = type("SwitchEntity", (), {})
+    sw.SwitchEntityDescription = EntityDescription
+    sys.modules["homeassistant.components.switch"] = sw
+
+    num = types.ModuleType("homeassistant.components.number")
+    num.NumberEntity = type("NumberEntity", (), {})
+    num.NumberEntityDescription = EntityDescription
+    num.NumberMode = types.SimpleNamespace(BOX="box", SLIDER="slider")
+    sys.modules["homeassistant.components.number"] = num
+
+    btn = types.ModuleType("homeassistant.components.button")
+    btn.ButtonDeviceClass = types.SimpleNamespace(RESTART="restart")
+    btn.ButtonEntity = type("ButtonEntity", (), {})
+    btn.ButtonEntityDescription = EntityDescription
+    sys.modules["homeassistant.components.button"] = btn
+
+    rem = types.ModuleType("homeassistant.components.remote")
+    rem.ATTR_DELAY_SECS = "delay_secs"
+    rem.ATTR_NUM_REPEATS = "num_repeats"
+    rem.DEFAULT_DELAY_SECS = 0.0
+    rem.DEFAULT_NUM_REPEATS = 1
+    rem.RemoteEntity = type("RemoteEntity", (), {})
+    sys.modules["homeassistant.components.remote"] = rem
+
+    # voidvideo_client stub when running without PyPI package installed yet
+    if "voidvideo_client" not in sys.modules:
+        vc = types.ModuleType("voidvideo_client")
+
+        class ProtocolError(Exception):
+            pass
+
+        class TransportError(Exception):
+            pass
+
+        vc.AsyncVoidVideoClient = object
+        vc.ProtocolError = ProtocolError
+        vc.TransportError = TransportError
+        sys.modules["voidvideo_client"] = vc
+
+
+_install_ha_stubs()
+
+from custom_components.voidvideo.binary_sensor import BINARY_SENSORS, VoidVideoBinarySensor  # noqa: E402
+from custom_components.voidvideo.button import BUTTONS, VoidVideoButton  # noqa: E402
+from custom_components.voidvideo.const import (  # noqa: E402
+    EVENT_VOIDVIDEO,
+    TOPIC_CONFIG_DISPLAY,
+    TOPIC_CONFIG_HDR,
+    TOPIC_CONFIG_LUT,
+    TOPIC_CONFIG_VIDEO,
+    TOPIC_DIAG_BLACKBARS,
+    TOPIC_DIAG_STATS,
+    TOPIC_DISPLAY,
+    TOPIC_RENDER,
+    TOPIC_SCREEN_PRESETS,
+    TOPIC_SETTING_SLOTS,
+    TOPIC_SIGNAL_ASPECT_RATIO,
+    TOPIC_SIGNAL_CONTENT,
+    TOPIC_SYSTEM_POWER,
+)
+from custom_components.voidvideo.coordinator import VoidVideoCoordinator  # noqa: E402
+from custom_components.voidvideo.number import NUMBERS, VoidVideoNumber  # noqa: E402
+from custom_components.voidvideo.remote import VoidVideoRemote  # noqa: E402
+from custom_components.voidvideo.select import (  # noqa: E402
+    CONFIG_SELECTS,
+    VoidVideoConfigSelect,
+    VoidVideoScreenPresetSelect,
+    VoidVideoSettingSlotSelect,
+)
+from custom_components.voidvideo.sensor import SENSORS, VoidVideoSensor  # noqa: E402
+from custom_components.voidvideo.switch import SWITCHES, VoidVideoSwitch  # noqa: E402
+
+
+class _FakeBus:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def async_fire(self, event_type: str, data: dict[str, Any]) -> None:
+        self.events.append((event_type, data))
+
+
+def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
+    bus = _FakeBus()
+    hass = types.SimpleNamespace(bus=bus, async_create_task=lambda coro: coro.close())
+    entry = types.SimpleNamespace(
+        entry_id="entry-1",
+        unique_id="dev-hash-123",
+        title="Theater VoidVideo",
+        data={"host": "10.0.0.50", "port": 9100, "use_tls": False},
+        options={"telemetry_interval": 1.0, "emit_scene_events": False},
+    )
+    coord = VoidVideoCoordinator(hass, entry)
+    coord.connected = True
+    coord.client = types.SimpleNamespace(
+        patch_section=AsyncMock(return_value={"status": "committed"}),
+        request_action=AsyncMock(return_value={"status": "ok"}),
+        post_command=AsyncMock(return_value={"status": "accepted"}),
+        select_screen_preset=AsyncMock(return_value={"status": "committed"}),
+        _request_json=AsyncMock(return_value={"status": "ok"}),
+    )
+    coord.owner_contracts = {
+        "config_schemas": [
+            {
+                "topic": TOPIC_CONFIG_HDR,
+                "field_metadata": {
+                    "output_primaries": {
+                        "offered_choices": [
+                            {"value": "bt709", "label": "BT.709"},
+                            {"value": "bt2020", "label": "BT.2020"},
+                        ]
+                    }
+                },
+            },
+            {
+                "topic": TOPIC_CONFIG_DISPLAY,
+                "fields": {"white_level": {"minimum": 10.0, "maximum": 10000.0, "increment": 1.0}},
+            },
+        ]
+    }
+    coord.data = {
+        TOPIC_SIGNAL_CONTENT: {
+            "eotf_type": 2,
+            "lldv_active": False,
+            "frame_width": 3840,
+            "frame_height": 2160,
+            "frame_rate": 23.976,
+            "source_peak_nits": 1000.0,
+        },
+        TOPIC_SIGNAL_ASPECT_RATIO: {
+            "snap_aspect_ratio": 2.39,
+            "measured_aspect_ratio": 2.388,
+            "snap_value_valid": True,
+            "measured_value_valid": True,
+            "locked": 1,
+            "frame_width": 3840,
+            "frame_height": 2160,
+        },
+        TOPIC_DIAG_BLACKBARS: {
+            "top": 276,
+            "bottom": 276,
+            "left": 0,
+            "right": 0,
+            "content_width": 3840,
+            "content_height": 1608,
+        },
+        TOPIC_SETTING_SLOTS: {
+            "active_slot": 1,
+            "populated": [0, 1],
+            "slots": [
+                {"slot": 0, "name": ""},
+                {"slot": 1, "name": "HDR Movies", "upscaler": "ewa_lanczos"},
+            ],
+        },
+        TOPIC_SCREEN_PRESETS: {
+            "selected_id": "scope",
+            "current": {"id": "scope", "name": "2.39 Scope"},
+            "presets": [
+                {"id": "flat", "name": "16:9 Flat"},
+                {"id": "scope", "name": "2.39 Scope"},
+            ],
+        },
+        TOPIC_DISPLAY: {
+            "name": "JVC NZ9",
+            "hdr_enabled": True,
+            "hdr_supported": True,
+            "current_mode": {"width": 3840, "height": 2160, "refresh_rate": 23.976},
+        },
+        TOPIC_RENDER: {"display_lut_active": True, "display_lut_status": "Active"},
+        TOPIC_CONFIG_LUT: {"enabled": True},
+        TOPIC_CONFIG_HDR: {"output_primaries": "bt2020", "tone_exposure": 1.0},
+        TOPIC_CONFIG_DISPLAY: {
+            "white_level": 120.0,
+            "black_level": 0.01,
+            "hdr_output_enabled": True,
+        },
+        TOPIC_CONFIG_VIDEO: {"deband_enabled": False},
+        TOPIC_DIAG_STATS: {"render_fps": 23.976, "dropped_frames": 2, "latency_ms": 18.4},
+        TOPIC_SYSTEM_POWER: {
+            "active": None,
+            "restart": {"permission": "allowed"},
+            "shutdown": {"permission": "denied"},
+        },
+    }
+    return coord, bus
+
+
+def test_sensors_and_binary_sensors_reflect_live_state() -> None:
+    coord, _ = _make_coordinator()
+    bs = {d.key: VoidVideoBinarySensor(coord, d) for d in BINARY_SENSORS}
+    assert bs["signal_present"].is_on is True
+    assert bs["hdr_active"].is_on is True
+    assert bs["lldv_active"].is_on is False
+    assert bs["aspect_ratio_locked"].is_on is True
+    assert bs["display_lut_active"].is_on is True
+
+    sensors = {d.key: VoidVideoSensor(coord, d) for d in SENSORS}
+    assert sensors["signal_format"].native_value == "HDR10 (PQ)"
+    assert sensors["signal_resolution"].native_value == "3840x2160"
+    assert sensors["detected_aspect_ratio"].native_value == 2.39
+    assert sensors["aspect_ratio_label"].native_value == "2.39 (Scope)"
+    assert sensors["detected_aspect_ratio"].extra_state_attributes["crop_top"] == 276
+    assert sensors["active_setting_slot"].native_value == "Slot 1 (HDR Movies)"
+    assert sensors["active_screen_preset"].native_value == "2.39 Scope"
+    assert sensors["output_display_mode"].native_value == "3840x2160 @ 23.976 Hz"
+    assert sensors["dropped_frames"].native_value == 2
+
+
+@pytest.mark.asyncio
+async def test_selects_switches_numbers_buttons_and_remote() -> None:
+    coord, _ = _make_coordinator()
+
+    # Setting Slot select shows custom name and dispatches mutate action
+    slot_sel = VoidVideoSettingSlotSelect(coord)
+    assert slot_sel.current_option == "Slot 1 · HDR Movies"
+    await slot_sel.async_select_option("Slot 0")
+    coord.client.request_action.assert_awaited()
+
+    # Screen Preset select
+    preset_sel = VoidVideoScreenPresetSelect(coord)
+    assert preset_sel.current_option == "2.39 Scope"
+    await preset_sel.async_select_option("16:9 Flat")
+    coord.client.select_screen_preset.assert_awaited_with("flat")
+
+    # HDR Output Primaries is unavailable while Display LUT is enabled, available when disabled
+    hdr_prim_spec = next(s for s in CONFIG_SELECTS if s.key == "hdr_output_primaries")
+    hdr_prim = VoidVideoConfigSelect(coord, hdr_prim_spec)
+    assert hdr_prim.available is False
+    coord.data[TOPIC_CONFIG_LUT]["enabled"] = False
+    assert hdr_prim.available is True
+    assert hdr_prim.current_option == "BT.2020"
+    await hdr_prim.async_select_option("BT.709")
+    coord.client.patch_section.assert_awaited_with("hdr", {"output_primaries": "bt709"})
+
+    # Switch & Number
+    deband_desc = next(s for s in SWITCHES if s.key == "deband_enabled")
+    deband = VoidVideoSwitch(coord, deband_desc)
+    assert deband.is_on is False
+    await deband.async_turn_on()
+    coord.client.patch_section.assert_awaited_with("video", {"deband_enabled": True})
+
+    wl_desc = next(n for n in NUMBERS if n.key == "display_white_level")
+    wl = VoidVideoNumber(coord, wl_desc)
+    assert wl.native_value == 120.0
+    await wl.async_set_native_value(150.0)
+    coord.client.patch_section.assert_awaited_with("display", {"white_level": 150.0})
+
+    # Power buttons respect permissions
+    buttons = {d.key: VoidVideoButton(coord, d) for d in BUTTONS}
+    assert buttons["restart_host"].available is True
+    assert buttons["shutdown_host"].available is False
+    await buttons["toggle_menu"].async_press()
+    coord.client.post_command.assert_awaited_with("menu", "toggle")
+
+    # Remote supports OSD navigation and slot hotkeys
+    remote = VoidVideoRemote(coord)
+    await remote.async_send_command(["menu_down", "slot_3"])
+    coord.client.post_command.assert_awaited_with("menu", "down")
+
+
+@pytest.mark.asyncio
+async def test_coordinator_fires_realtime_automation_events() -> None:
+    coord, bus = _make_coordinator()
+
+    await coord._handle_event(
+        {
+            "type": "state.updated",
+            "topic": TOPIC_SIGNAL_ASPECT_RATIO,
+            "data": {
+                **coord.data[TOPIC_SIGNAL_ASPECT_RATIO],
+                "snap_aspect_ratio": 1.85,
+            },
+        }
+    )
+    assert bus.events[-1][0] == EVENT_VOIDVIDEO
+    assert bus.events[-1][1]["kind"] == "aspect_ratio_changed"
+    assert bus.events[-1][1]["aspect_ratio"] == 1.85
+    assert bus.events[-1][1]["previous_aspect_ratio"] == 2.39
+
+    await coord._handle_event(
+        {
+            "type": "state.updated",
+            "topic": TOPIC_SIGNAL_CONTENT,
+            "data": {**coord.data[TOPIC_SIGNAL_CONTENT], "eotf_type": 0},
+        }
+    )
+    assert bus.events[-1][1]["kind"] == "signal_format_changed"
+    assert bus.events[-1][1]["format"] == "SDR"
+    assert bus.events[-1][1]["previous_format"] == "HDR10 (PQ)"

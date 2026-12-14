@@ -1,0 +1,47 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to VoidVideo",
+        "description": "Enter the hostname or IP address of your VoidVideo video processor.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "use_tls": "Use HTTPS / WSS",
+          "name": "Device name"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure VoidVideo",
+        "description": "Update the connection details for your VoidVideo processor.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "use_tls": "Use HTTPS / WSS"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to VoidVideo. Check host, port, and network connectivity.",
+      "invalid_host": "Invalid host or URL format.",
+      "invalid_response": "Connected host did not return a valid VoidVideo health response.",
+      "unknown": "Unexpected error while connecting to VoidVideo."
+    },
+    "abort": {
+      "already_configured": "This VoidVideo processor is already configured.",
+      "reconfigure_successful": "VoidVideo connection updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "VoidVideo real-time options",
+        "description": "Control telemetry update throttling and optional high-frequency events. Signal, aspect ratio, HDR, slot, and preset updates are always pushed immediately.",
+        "data": {
+          "telemetry_interval": "High-frequency telemetry interval (seconds)",
+          "emit_scene_events": "Emit voidvideo_event on scene changes"
+        }
+      }
+    }
+  }
+}
