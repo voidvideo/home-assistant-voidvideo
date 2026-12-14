@@ -14,6 +14,14 @@ Connects directly over VoidVideo's WebSocket bus (`/api/v1/ws`) with live contra
 3. Install **VoidVideo** and restart Home Assistant.
 4. Go to **Settings → Devices & Services → Add Integration → VoidVideo** and enter your processor's host/IP and port (`9100`).
 
+## Versioning & Processor Channels (`beta` vs `develop`)
+
+This integration syncs live OpenAPI/AsyncAPI contracts directly from your connected processor, so a single release automatically adapts to both VoidVideo **`beta`** (public) and **`develop`** builds:
+
+- **Stable releases (`vX.Y.Z`)**: Default HACS releases. Work against both `beta` and `develop` processors; entities backed by `develop`-only topics (such as Setting Slots or `config/black_bars`) automatically appear as `unavailable` on `beta` and activate on `develop`.
+- **Pre-releases (`vX.Y.Z-beta.N`)**: Published as GitHub Pre-releases for features that depend on unreleased `develop` transport/client changes (`voidvideo-client` pre-releases on PyPI). Opt in via HACS's **Show beta versions** toggle.
+- Check the diagnostic **Update channel** sensor (`sensor.voidvideo_update_channel`) to see which processor channel (`beta` / `develop` / `stable`) Home Assistant is connected to.
+
 ## Real-Time Entities
 
 - **Binary Sensors**: Signal Present, HDR Active, Dolby Vision (LLDV) Active, Aspect Ratio Locked, Display LUT Active, Display HDR Output Active, plus diagnostics (Display HDR Supported, 3D Frame Packing Supported, Frame Mixing Active, Update Available, License Valid).

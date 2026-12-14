@@ -57,6 +57,10 @@ class VoidVideoSettingSlotSelect(VoidVideoEntity, SelectEntity):
         return result
 
     @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.get_topic(TOPIC_SETTING_SLOTS) is not None
+
+    @property
     def options(self) -> list[str]:
         return [label for _, label in self._slot_map()]
 
@@ -289,6 +293,7 @@ class ConfigSelectSpec:
     topic: str
     field: str
     blocked_by_display_lut: bool = False
+    alternate_topics: tuple[str, ...] = ()
 
 
 CONFIG_SELECTS: tuple[ConfigSelectSpec, ...] = (
@@ -348,7 +353,12 @@ CONFIG_SELECTS: tuple[ConfigSelectSpec, ...] = (
         "detection_mode",
     ),
     ConfigSelectSpec(
-        "stereo_input", "3D input mode", "mdi:video-3d", TOPIC_CONFIG_STEREO, "stereo_input"
+        "stereo_input",
+        "3D input mode",
+        "mdi:video-3d",
+        TOPIC_CONFIG_STEREO,
+        "stereo_input",
+        alternate_topics=(TOPIC_CONFIG_VIDEO,),
     ),
     ConfigSelectSpec(
         "stereo_output",
@@ -356,6 +366,7 @@ CONFIG_SELECTS: tuple[ConfigSelectSpec, ...] = (
         "mdi:video-3d-variant",
         TOPIC_CONFIG_STEREO,
         "stereo_output",
+        alternate_topics=(TOPIC_CONFIG_VIDEO,),
     ),
     ConfigSelectSpec(
         "zoom_mode", "Cinema zoom mode", "mdi:magnify-plus-outline", TOPIC_CONFIG_ZOOM, "mode"
@@ -367,24 +378,32 @@ class VoidVideoConfigSelect(VoidVideoEntity, SelectEntity):
     """Select entity bound to an owner-declared configuration field."""
 
     def __init__(self, coordinator: VoidVideoCoordinator, spec: ConfigSelectSpec) -> None:
-        topics = (
-            (spec.topic, TOPIC_CONFIG_LUT, TOPIC_PLUGINS_CATALOG)
-            if spec.blocked_by_display_lut
-            else (spec.topic, TOPIC_PLUGINS_CATALOG)
-        )
+        topics = (spec.topic, *spec.alternate_topics, TOPIC_PLUGINS_CATALOG)
+        if spec.blocked_by_display_lut:
+            topics = (*topics, TOPIC_CONFIG_LUT)
         super().__init__(coordinator, spec.key, topics)
         self._spec = spec
         self._attr_name = spec.name
         self._attr_icon = spec.icon
 
+    def _active_topic(self) -> str | None:
+        for candidate in (self._spec.topic, *self._spec.alternate_topics):
+            record = self.coordinator.get_topic(candidate)
+            if isinstance(record, Mapping) and self._spec.field in record:
+                return candidate
+        return None
+
     def _choices(self) -> list[tuple[Any, str]]:
-        return self.coordinator.field_choices(self._spec.topic, self._spec.field)
+        topic = self._active_topic()
+        if topic is None:
+            return []
+        return self.coordinator.field_choices(topic, self._spec.field)
 
     @property
     def available(self) -> bool:
         if not super().available:
             return False
-        if self.coordinator.get_topic(self._spec.topic) is None:
+        if self._active_topic() is None:
             return False
         if self._spec.blocked_by_display_lut and self.coordinator.get_field(
             TOPIC_CONFIG_LUT, "enabled", False
@@ -398,16 +417,22 @@ class VoidVideoConfigSelect(VoidVideoEntity, SelectEntity):
 
     @property
     def current_option(self) -> str | None:
-        current = self.coordinator.get_field(self._spec.topic, self._spec.field)
+        topic = self._active_topic()
+        if topic is None:
+            return None
+        current = self.coordinator.get_field(topic, self._spec.field)
         for val, label in self._choices():
             if val == current:
                 return label
         return None
 
     async def async_select_option(self, option: str) -> None:
+        topic = self._active_topic()
+        if topic is None:
+            raise HomeAssistantError(f"{self._spec.name} is not offered by this processor")
         for val, label in self._choices():
             if label == option or str(val) == option:
-                section = self._spec.topic.removeprefix("config/")
+                section = topic.removeprefix("config/")
                 await self.coordinator.async_patch_setting(section, {self._spec.field: val})
                 return
         raise HomeAssistantError(f"Unknown option '{option}' for {self._spec.name}")

@@ -215,7 +215,9 @@ from custom_components.voidvideo.const import (  # noqa: E402
     TOPIC_SETTING_SLOTS,
     TOPIC_SIGNAL_ASPECT_RATIO,
     TOPIC_SIGNAL_CONTENT,
+    TOPIC_SYSTEM,
     TOPIC_SYSTEM_POWER,
+    TOPIC_UPDATE,
 )
 from custom_components.voidvideo.coordinator import VoidVideoCoordinator  # noqa: E402
 from custom_components.voidvideo.number import NUMBERS, VoidVideoNumber  # noqa: E402
@@ -445,3 +447,44 @@ async def test_coordinator_fires_realtime_automation_events() -> None:
     assert bus.events[-1][1]["kind"] == "signal_format_changed"
     assert bus.events[-1][1]["format"] == "SDR"
     assert bus.events[-1][1]["previous_format"] == "HDR10 (PQ)"
+
+
+@pytest.mark.asyncio
+async def test_beta_processor_compatibility_without_develop_topics() -> None:
+    coord, _ = _make_coordinator()
+    # Simulate a beta processor: no state/setting_slots, no config/black_bars,
+    # and stereo_input living under config/video instead of config/stereo.
+    coord.data.pop(TOPIC_SETTING_SLOTS, None)
+    coord.data[TOPIC_CONFIG_VIDEO]["stereo_input"] = "auto"
+    coord.data[TOPIC_SYSTEM] = {"version": "20263B12", "build_date": "2026-12-01"}
+    coord.data[TOPIC_UPDATE] = {"channel": "beta", "update_pending": False}
+    coord.owner_contracts["config_schemas"].append(
+        {
+            "topic": TOPIC_CONFIG_VIDEO,
+            "field_metadata": {
+                "stereo_input": {
+                    "offered_choices": [
+                        {"value": "auto", "label": "Automatic"},
+                        {"value": "side_by_side", "label": "Side-by-Side"},
+                    ]
+                }
+            },
+        }
+    )
+
+    slot_sel = VoidVideoSettingSlotSelect(coord)
+    assert slot_sel.available is False
+
+    bb_spec = next(s for s in CONFIG_SELECTS if s.key == "black_bar_detection_mode")
+    assert VoidVideoConfigSelect(coord, bb_spec).available is False
+
+    stereo_spec = next(s for s in CONFIG_SELECTS if s.key == "stereo_input")
+    stereo_sel = VoidVideoConfigSelect(coord, stereo_spec)
+    assert stereo_sel.available is True
+    assert stereo_sel.current_option == "Automatic"
+    await stereo_sel.async_select_option("Side-by-Side")
+    coord.client.patch_section.assert_awaited_with("video", {"stereo_input": "side_by_side"})
+
+    sensors = {d.key: VoidVideoSensor(coord, d) for d in SENSORS}
+    assert sensors["update_channel"].native_value == "beta"
+    assert sensors["software_version"].extra_state_attributes["channel"] == "beta"

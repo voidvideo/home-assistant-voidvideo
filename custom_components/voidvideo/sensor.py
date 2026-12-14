@@ -23,12 +23,14 @@ from .const import (
     TOPIC_DIAG_STATS,
     TOPIC_DISPLAY,
     TOPIC_GPU,
+    TOPIC_RELEASE_IDENTITY,
     TOPIC_RENDER,
     TOPIC_SCREEN_PRESETS,
     TOPIC_SETTING_SLOTS,
     TOPIC_SIGNAL_ASPECT_RATIO,
     TOPIC_SIGNAL_CONTENT,
     TOPIC_SYSTEM,
+    TOPIC_UPDATE,
 )
 from .coordinator import VoidVideoCoordinator, format_signal_mode
 from .entity import VoidVideoEntity
@@ -467,17 +469,28 @@ SENSORS: tuple[VoidVideoSensorDescription, ...] = (
         name="Software version",
         icon="mdi:information-outline",
         entity_category=EntityCategory.DIAGNOSTIC,
-        topics=(TOPIC_SYSTEM,),
+        topics=(TOPIC_SYSTEM, TOPIC_UPDATE, TOPIC_RELEASE_IDENTITY),
         value_fn=lambda c: c.get_field(TOPIC_SYSTEM, "version"),
         attrs_fn=lambda c: (
             {
                 "build_date": c.get_field(TOPIC_SYSTEM, "build_date"),
+                "channel": c.get_field(TOPIC_UPDATE, "channel"),
+                "channel_level": c.get_field(TOPIC_UPDATE, "channel_level"),
+                "manifest_id": c.get_field(TOPIC_RELEASE_IDENTITY, "manifest_id"),
                 "os": c.get_field(TOPIC_SYSTEM, "os"),
                 "cpu": c.get_field(TOPIC_SYSTEM, "cpu"),
             }
-            if c.get_topic(TOPIC_SYSTEM) is not None
+            if c.get_topic(TOPIC_SYSTEM) is not None or c.get_topic(TOPIC_UPDATE) is not None
             else {}
         ),
+    ),
+    VoidVideoSensorDescription(
+        key="update_channel",
+        name="Update channel",
+        icon="mdi:source-branch",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        topics=(TOPIC_UPDATE,),
+        value_fn=lambda c: c.get_field(TOPIC_UPDATE, "channel"),
     ),
 )
 
