@@ -1,0 +1,158 @@
+name: Sync Python Client
+
+# Triggered via workflow_dispatch by processor's `promote.yml` after a promoted
+# release verifies/publishes `voidvideo-client` on PyPI.
+# 1. Verifies the integration test suite against the exact PyPI client version.
+# 2. If `manifest.json` already allows that version, completes as a green check.
+# 3. If the new version exceeds `manifest.json`'s upper bound, opens/updates a
+#    PR bumping `requirements` and `version` for review and release tagging.
+on:
+  workflow_dispatch:
+    inputs:
+      client_version:
+        description: Semantic version of voidvideo-client on PyPI (e.g. 0.2.0)
+        required: true
+        type: string
+      did_publish:
+        description: Whether promote.yml newly published this version to PyPI
+        required: false
+        default: "false"
+        type: string
+      target_channel:
+        description: Promoted processor channel (beta or stable)
+        required: false
+        default: "beta"
+        type: string
+      processor_release:
+        description: Promoted processor release ID (e.g. 20263B12)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies and live PyPI voidvideo-client
+        env:
+          CLIENT_VERSION: ${{ inputs.client_version }}
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install ruff pytest pytest-asyncio voluptuous packaging
+          # Allow brief PyPI index propagation right after upload.
+          for attempt in 1 2 3 4 5; do
+            if python -m pip install --no-cache-dir "voidvideo-client==${CLIENT_VERSION}"; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "::error::voidvideo-client==${CLIENT_VERSION} could not be installed from PyPI"
+              exit 1
+            fi
+            sleep 10
+          done
+
+      - name: Run integration lint and tests against PyPI client
+        run: |
+          ruff check custom_components tests
+          ruff format --check custom_components tests
+          pytest -v
+
+      - name: Evaluate manifest requirement compatibility
+        id: compat
+        env:
+          CLIENT_VERSION: ${{ inputs.client_version }}
+          TARGET_CHANNEL: ${{ inputs.target_channel }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from packaging.requirements import Requirement
+          from packaging.version import Version
+
+          manifest_path = Path("custom_components/voidvideo/manifest.json")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          client_version = Version(os.environ["CLIENT_VERSION"])
+          target_channel = os.environ.get("TARGET_CHANNEL", "beta")
+
+          client_req_idx = None
+          for idx, raw in enumerate(manifest.get("requirements", [])):
+              req = Requirement(raw)
+              if req.name.lower().replace("_", "-") == "voidvideo-client":
+                  client_req_idx = idx
+                  if client_version in req.specifier:
+                      print(f"manifest.json requirement {raw!r} already covers {client_version}.")
+                      with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                          out.write("needs_pr=false\n")
+                      raise SystemExit(0)
+
+          if client_version.major == 0:
+              new_spec = f"voidvideo-client>={client_version.major}.{client_version.minor}.0,<0.{client_version.minor + 1}.0"
+          else:
+              new_spec = f"voidvideo-client>={client_version.major}.{client_version.minor}.0,<{client_version.major + 1}.0.0"
+
+          if client_req_idx is None:
+              manifest.setdefault("requirements", []).append(new_spec)
+          else:
+              manifest["requirements"][client_req_idx] = new_spec
+
+          next_ver = f"{client_version}-beta.1" if target_channel == "beta" else str(client_version)
+          manifest["version"] = next_ver
+          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("needs_pr=true\n")
+              out.write(f"new_spec={new_spec}\n")
+              out.write(f"next_version={next_ver}\n")
+          print(f"Updated manifest.json: {new_spec}, version={next_ver}")
+          PY
+
+      - name: Open or update manifest bump PR
+        if: steps.compat.outputs.needs_pr == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLIENT_VERSION: ${{ inputs.client_version }}
+          TARGET_CHANNEL: ${{ inputs.target_channel }}
+          PROCESSOR_RELEASE: ${{ inputs.processor_release }}
+          NEW_SPEC: ${{ steps.compat.outputs.new_spec }}
+          NEXT_VERSION: ${{ steps.compat.outputs.next_version }}
+        run: |
+          set -euo pipefail
+          BRANCH="sync/voidvideo-client-${CLIENT_VERSION}"
+          git config user.name "VoidVideo Release Bot"
+          git config user.email "release-bot@voidvideo.com"
+          git checkout -B "$BRANCH"
+          git add custom_components/voidvideo/manifest.json
+          git commit -m "chore: bump voidvideo-client requirement to ${CLIENT_VERSION}"
+          git push --force-with-lease origin "$BRANCH"
+
+          TITLE="Bump voidvideo-client to ${CLIENT_VERSION} (${PROCESSOR_RELEASE:-${TARGET_CHANNEL}})"
+          BODY=$(cat <<EOF
+          Automated sync triggered by VoidVideo processor promotion.
+
+          - **Processor release:** \`${PROCESSOR_RELEASE:-unspecified}\` (\`${TARGET_CHANNEL}\`)
+          - **PyPI client verified:** \`voidvideo-client==${CLIENT_VERSION}\`
+          - **Updated requirement:** \`${NEW_SPEC}\`
+          - **Proposed integration version:** \`${NEXT_VERSION}\`
+
+          After merging, tag \`v${NEXT_VERSION}\` to publish the HACS release.
+          EOF
+          )
+          if gh pr view "$BRANCH" >/dev/null 2>&1; then
+            gh pr edit "$BRANCH" --title "$TITLE" --body "$BODY"
+          else
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
+          fi
