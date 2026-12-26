@@ -21,7 +21,7 @@ class VoidVideoButtonDescription(ButtonEntityDescription):
     """Describe an action button on the VoidVideo device."""
 
     press_fn: Callable[[VoidVideoCoordinator], Awaitable[object]]
-    topics: tuple[str, ...] | None = None
+    topics: tuple[str, ...] | None = ()
     available_fn: Callable[[VoidVideoCoordinator], bool] | None = None
 
 
@@ -75,21 +75,21 @@ BUTTONS: tuple[VoidVideoButtonDescription, ...] = (
         name="Re-evaluate display mode",
         icon="mdi:monitor-eye",
         entity_category=EntityCategory.CONFIG,
-        press_fn=lambda c: c.async_post_endpoint("/api/v1/display/mode/actions/reevaluate"),
+        press_fn=lambda c: c.async_reevaluate_display_mode(),
     ),
     VoidVideoButtonDescription(
         key="reset_display_gamma",
         name="Reset display gamma to linear",
         icon="mdi:chart-line",
         entity_category=EntityCategory.CONFIG,
-        press_fn=lambda c: c.async_post_endpoint("/api/v1/display/gamma/actions/reset"),
+        press_fn=lambda c: c.async_reset_display_gamma(),
     ),
     VoidVideoButtonDescription(
         key="reload_plugins",
         name="Reload plugins",
         icon="mdi:puzzle-outline",
         entity_category=EntityCategory.DIAGNOSTIC,
-        press_fn=lambda c: c.async_post_endpoint("/api/v1/plugins/actions/reload"),
+        press_fn=lambda c: c.async_reload_plugins(),
     ),
     VoidVideoButtonDescription(
         key="restart_host",

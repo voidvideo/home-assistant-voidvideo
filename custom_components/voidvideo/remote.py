@@ -49,7 +49,7 @@ class VoidVideoRemote(VoidVideoEntity, RemoteEntity):
     _attr_icon = "mdi:remote"
 
     def __init__(self, coordinator: VoidVideoCoordinator) -> None:
-        super().__init__(coordinator, "remote", None)
+        super().__init__(coordinator, "remote", ())
 
     @property
     def is_on(self) -> bool:
@@ -70,10 +70,7 @@ class VoidVideoRemote(VoidVideoEntity, RemoteEntity):
                     await self.coordinator.async_core_command("cmd/blackbar/benchmark")
                 elif normalized.startswith("slot_") and normalized[5:].isdigit():
                     slot = int(normalized[5:])
-                    if 0 <= slot <= 9:
-                        await self.coordinator.async_setting_slot("select", slot)
-                    else:
-                        raise HomeAssistantError(f"Setting slot out of range: {slot}")
+                    await self.coordinator.async_setting_slot("select", slot)
                 elif "/" in normalized:
                     category, action = normalized.split("/", 1)
                     await self.coordinator.async_post_command(category, action)
@@ -81,7 +78,7 @@ class VoidVideoRemote(VoidVideoEntity, RemoteEntity):
                     raise HomeAssistantError(
                         f"Unsupported VoidVideo remote command '{cmd}'. "
                         f"Supported: {', '.join(sorted(REMOTE_ACTION_MAP))}, "
-                        "blackbar_benchmark, slot_0..slot_9"
+                        "blackbar_benchmark, slot_<n>"
                     )
                 if delay_secs > 0 and (repeat_index < num_repeats - 1 or cmd != commands[-1]):
                     await asyncio.sleep(delay_secs)

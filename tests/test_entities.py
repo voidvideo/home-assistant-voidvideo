@@ -197,6 +197,30 @@ def _install_ha_stubs() -> None:
         vc.TransportError = TransportError
         sys.modules["voidvideo_client"] = vc
 
+        gen = types.ModuleType("voidvideo_client.generated")
+        http_mod = types.ModuleType("voidvideo_client.generated.http")
+        err_mod = types.ModuleType("voidvideo_client.generated.http.errors")
+
+        class SDKError(Exception):
+            pass
+
+        err_mod.SDKError = SDKError
+
+        models_mod = types.ModuleType("voidvideo_client.generated.models")
+
+        @dataclass
+        class DisplayMode:
+            width: int
+            height: int
+            refresh_rate: float
+
+        models_mod.DisplayMode = DisplayMode
+
+        sys.modules["voidvideo_client.generated"] = gen
+        sys.modules["voidvideo_client.generated.http"] = http_mod
+        sys.modules["voidvideo_client.generated.http.errors"] = err_mod
+        sys.modules["voidvideo_client.generated.models"] = models_mod
+
 
 _install_ha_stubs()
 
@@ -261,7 +285,12 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
         request_action=AsyncMock(return_value={"status": "ok"}),
         post_command=AsyncMock(return_value={"status": "accepted"}),
         select_screen_preset=AsyncMock(return_value={"status": "committed"}),
-        _request_json=AsyncMock(return_value={"status": "ok"}),
+        default=types.SimpleNamespace(
+            reevaluate_display_mode=AsyncMock(return_value={"status": "ok", "message": "done"}),
+            reset_display_gamma_ramp=AsyncMock(return_value={"status": "accepted"}),
+            reload_plugins=AsyncMock(return_value={"status": "ok", "reload": "complete"}),
+            set_display_mode=AsyncMock(return_value={"status": "ok", "message": "mode set"}),
+        ),
     )
     coord.owner_contracts = {
         "config_schemas": [
@@ -622,3 +651,84 @@ async def test_dynamic_choices_topic_schemas_transfers_updates_and_ar_clear() ->
     for name in ALL_SERVICES:
         handler = registered[("voidvideo", name)]
         assert inspect.iscoroutinefunction(handler), f"service {name} must be async def"
+
+
+@pytest.mark.asyncio
+async def test_public_sdk_endpoints_connection_listeners_and_dynamic_slots() -> None:
+    from voidvideo_client.generated.models import DisplayMode
+
+    from custom_components.voidvideo.services import SLOT_SCHEMA
+
+    coord, _ = _make_coordinator()
+
+    # Connection-only entities (stateless buttons and remote) are NOT notified on topic updates,
+    # only on connect/disconnect (_notify_all / _mark_disconnected).
+    toggle_menu_desc = next(b for b in BUTTONS if b.key == "toggle_menu")
+    toggle_btn = VoidVideoButton(coord, toggle_menu_desc)
+    remote = VoidVideoRemote(coord)
+
+    btn_writes = 0
+    remote_writes = 0
+
+    def _btn_write() -> None:
+        nonlocal btn_writes
+        btn_writes += 1
+
+    def _remote_write() -> None:
+        nonlocal remote_writes
+        remote_writes += 1
+
+    toggle_btn.async_write_ha_state = _btn_write  # type: ignore[method-assign]
+    remote.async_write_ha_state = _remote_write  # type: ignore[method-assign]
+    await toggle_btn.async_added_to_hass()
+    await remote.async_added_to_hass()
+
+    await coord._handle_event(
+        {
+            "type": "state.updated",
+            "topic": TOPIC_DIAG_STATS,
+            "data": {"render_fps": 60.0, "dropped_frames": 2, "latency_ms": 12.0},
+        }
+    )
+    assert btn_writes == 0
+    assert remote_writes == 0
+
+    coord._mark_disconnected()
+    assert btn_writes == 1
+    assert remote_writes == 1
+    coord.connected = True
+
+    # Public client.default.* SDK methods are called instead of private _request_json
+    buttons = {d.key: VoidVideoButton(coord, d) for d in BUTTONS}
+    await buttons["reevaluate_display_mode"].async_press()
+    coord.client.default.reevaluate_display_mode.assert_awaited_once()
+
+    await buttons["reset_display_gamma"].async_press()
+    coord.client.default.reset_display_gamma_ramp.assert_awaited_once()
+
+    await buttons["reload_plugins"].async_press()
+    coord.client.default.reload_plugins.assert_awaited_once()
+
+    await coord.async_set_display_mode(3840, 2160, 23.976)
+    coord.client.default.set_display_mode.assert_awaited_once_with(
+        body=DisplayMode(width=3840, height=2160, refresh_rate=23.976)
+    )
+
+    # Dynamic Setting Slots >= 10 appear in select options, remote hotkeys, and SLOT_SCHEMA
+    coord.data[TOPIC_SETTING_SLOTS] = {
+        "active_slot": 12,
+        "populated": [0, 1, 12],
+        "slots": [
+            {"slot": 0, "name": ""},
+            {"slot": 1, "name": "HDR Movies"},
+            {"slot": 12, "name": "Anamorphic"},
+        ],
+    }
+    slot_sel = VoidVideoSettingSlotSelect(coord)
+    assert "Slot 12 · Anamorphic" in slot_sel.options
+    assert slot_sel.current_option == "Slot 12 · Anamorphic"
+    await slot_sel.async_select_option("Slot 12 · Anamorphic")
+    coord.client.request_action.assert_awaited()
+
+    assert SLOT_SCHEMA(12) == 12
+    await remote.async_send_command(["slot_12"])

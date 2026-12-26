@@ -26,17 +26,16 @@ patch_setting:
 
 select_setting_slot:
   name: Select setting slot
-  description: Activate Setting Slot 0-9 (loads if populated, or snapshots current settings if empty).
+  description: Activate a Setting Slot (loads if populated, or snapshots current settings if empty).
   fields:
     slot:
       name: Slot
-      description: Slot number from 0 to 9.
+      description: Non-negative setting slot number.
       required: true
       example: 1
       selector:
         number:
           min: 0
-          max: 9
           mode: box
     entry_id:
       name: Config entry ID
@@ -46,7 +45,7 @@ select_setting_slot:
 
 save_setting_slot:
   name: Save setting slot
-  description: Snapshot current Video, SDR, and HDR settings into Setting Slot 0-9.
+  description: Snapshot current Video, SDR, and HDR settings into a Setting Slot.
   fields:
     slot:
       name: Slot
@@ -55,7 +54,6 @@ save_setting_slot:
       selector:
         number:
           min: 0
-          max: 9
           mode: box
     entry_id:
       name: Config entry ID
@@ -74,7 +72,6 @@ rename_setting_slot:
       selector:
         number:
           min: 0
-          max: 9
           mode: box
     name:
       name: Name
@@ -91,7 +88,7 @@ rename_setting_slot:
 
 clear_setting_slot:
   name: Clear setting slot
-  description: Clear an inactive Setting Slot (0-9).
+  description: Clear an inactive Setting Slot.
   fields:
     slot:
       name: Slot
@@ -100,7 +97,6 @@ clear_setting_slot:
       selector:
         number:
           min: 0
-          max: 9
           mode: box
     entry_id:
       name: Config entry ID

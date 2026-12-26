@@ -34,7 +34,7 @@ from .entity import VoidVideoEntity
 
 
 class VoidVideoSettingSlotSelect(VoidVideoEntity, SelectEntity):
-    """Select active Setting Slot (0-9) with custom slot names."""
+    """Select active Setting Slot with custom slot names."""
 
     _attr_name = "Setting slot"
     _attr_icon = "mdi:tune-variant"
@@ -45,12 +45,26 @@ class VoidVideoSettingSlotSelect(VoidVideoEntity, SelectEntity):
     def _slot_map(self) -> list[tuple[int, str]]:
         state = self.coordinator.get_topic(TOPIC_SETTING_SLOTS)
         names: dict[int, str] = {}
+        slot_ids: set[int] = set(range(SETTING_SLOT_COUNT))
         if isinstance(state, Mapping):
+            active = state.get("active_slot")
+            if isinstance(active, int) and not isinstance(active, bool) and active >= 0:
+                slot_ids.add(active)
+            for item in state.get("populated", []):
+                if isinstance(item, int) and not isinstance(item, bool) and item >= 0:
+                    slot_ids.add(item)
             for summary in state.get("slots", []):
-                if isinstance(summary, Mapping) and isinstance(summary.get("slot"), int):
-                    names[summary["slot"]] = str(summary.get("name") or "").strip()
+                if (
+                    isinstance(summary, Mapping)
+                    and isinstance(summary.get("slot"), int)
+                    and not isinstance(summary.get("slot"), bool)
+                    and summary["slot"] >= 0
+                ):
+                    slot_id = summary["slot"]
+                    slot_ids.add(slot_id)
+                    names[slot_id] = str(summary.get("name") or "").strip()
         result: list[tuple[int, str]] = []
-        for slot in range(SETTING_SLOT_COUNT):
+        for slot in sorted(slot_ids):
             custom = names.get(slot, "")
             label = f"Slot {slot} · {custom}" if custom else f"Slot {slot}"
             result.append((slot, label))

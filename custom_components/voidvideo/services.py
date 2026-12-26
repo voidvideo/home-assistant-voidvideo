@@ -34,7 +34,7 @@ ALL_SERVICES = (
     SERVICE_INVOKE_ACTION,
 )
 
-SLOT_SCHEMA = vol.All(vol.Coerce(int), vol.Range(min=0, max=9))
+SLOT_SCHEMA = vol.All(vol.Coerce(int), vol.Range(min=0))
 
 
 def _resolve_coordinators(hass: HomeAssistant, entry_id: str | None) -> list[VoidVideoCoordinator]:
@@ -72,13 +72,11 @@ async def async_register_services(hass: HomeAssistant) -> None:
             await coord.async_select_screen_preset(preset_id)
 
     async def handle_set_display_mode(call: ServiceCall) -> None:
-        body = {
-            "width": int(call.data["width"]),
-            "height": int(call.data["height"]),
-            "refresh_rate": float(call.data["refresh_rate"]),
-        }
+        width = int(call.data["width"])
+        height = int(call.data["height"])
+        refresh_rate = float(call.data["refresh_rate"])
         for coord in _resolve_coordinators(hass, call.data.get("entry_id")):
-            await coord.async_post_endpoint("/api/v1/display/mode/actions/set", body)
+            await coord.async_set_display_mode(width, height, refresh_rate)
 
     async def handle_send_command(call: ServiceCall) -> None:
         category: str = call.data["category"]

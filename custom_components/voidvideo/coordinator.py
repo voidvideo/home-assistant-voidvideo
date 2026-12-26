@@ -15,6 +15,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from voidvideo_client import AsyncVoidVideoClient, ProtocolError, TransportError
+from voidvideo_client.generated.http.errors import SDKError
+from voidvideo_client.generated.models import DisplayMode
 
 from .const import (
     CONF_EMIT_SCENE_EVENTS,
@@ -94,6 +96,7 @@ class VoidVideoCoordinator:
         self.owner_contracts: dict[str, Any] = {}
         self._listeners: dict[str, set[Listener]] = {}
         self._global_listeners: set[Listener] = set()
+        self._connection_listeners: set[Listener] = set()
         self._last_throttled_dispatch: dict[str, float] = {}
         self._ws_task: asyncio.Task[None] | None = None
         self._initial_ready = asyncio.Event()
@@ -132,10 +135,16 @@ class VoidVideoCoordinator:
     async def async_start(self) -> None:
         """Initialize the async client, sync live contracts, and start the WS loop."""
         session = async_get_clientsession(self.hass)
+
+        def _create_client() -> AsyncVoidVideoClient:
+            client = AsyncVoidVideoClient(self.base_url, session=session)
+            # Warm the lazy generated resource in the executor so submodule imports
+            # (including pydantic.type_adapter) never run on the event loop.
+            _ = client.default
+            return client
+
         # Construct in executor so loading bundled schema JSON never blocks the event loop.
-        self.client = await self.hass.async_add_executor_job(
-            lambda: AsyncVoidVideoClient(self.base_url, session=session)
-        )
+        self.client = await self.hass.async_add_executor_job(_create_client)
         await self._sync_and_fetch_metadata()
         self._stopped = False
         self._ws_task = self.entry.async_create_background_task(
@@ -410,7 +419,7 @@ class VoidVideoCoordinator:
     def add_topic_listener(
         self, topics: tuple[str, ...] | None, listener: Listener
     ) -> Callable[[], None]:
-        """Subscribe an entity callback to one or more bus topics (or all topics if None)."""
+        """Subscribe an entity callback to specific topics, connection-only (()), or all (None)."""
         if topics is None:
             self._global_listeners.add(listener)
 
@@ -418,6 +427,14 @@ class VoidVideoCoordinator:
                 self._global_listeners.discard(listener)
 
             return _remove_global
+
+        if not topics:
+            self._connection_listeners.add(listener)
+
+            def _remove_connection() -> None:
+                self._connection_listeners.discard(listener)
+
+            return _remove_connection
 
         for topic in topics:
             self._listeners.setdefault(topic, set()).add(listener)
@@ -443,6 +460,10 @@ class VoidVideoCoordinator:
                 if listener not in seen:
                     seen.add(listener)
                     listener()
+        for listener in tuple(self._connection_listeners):
+            if listener not in seen:
+                seen.add(listener)
+                listener()
         for listener in tuple(self._global_listeners):
             if listener not in seen:
                 seen.add(listener)
@@ -591,15 +612,36 @@ class VoidVideoCoordinator:
         except (TransportError, ProtocolError) as err:
             raise HomeAssistantError(f"Owner action failed: {err}") from err
 
-    async def async_post_endpoint(
-        self, path: str, body: Mapping[str, Any] | None = None
-    ) -> dict[str, Any]:
-        """POST to a specific webserver action endpoint (display mode, gamma reset, reload)."""
+    async def async_reevaluate_display_mode(self) -> Any:
+        """Re-evaluate the active output display mode."""
         client = self._require_client()
         try:
-            result = await client._request_json(
-                "POST", path, json_body=dict(body) if body else None
+            return await client.default.reevaluate_display_mode()
+        except (TransportError, ProtocolError, SDKError) as err:
+            raise HomeAssistantError(f"Re-evaluate display mode failed: {err}") from err
+
+    async def async_reset_display_gamma(self) -> Any:
+        """Reset the display gamma ramp to linear."""
+        client = self._require_client()
+        try:
+            return await client.default.reset_display_gamma_ramp()
+        except (TransportError, ProtocolError, SDKError) as err:
+            raise HomeAssistantError(f"Reset display gamma failed: {err}") from err
+
+    async def async_reload_plugins(self) -> Any:
+        """Reload loaded processor plugins."""
+        client = self._require_client()
+        try:
+            return await client.default.reload_plugins()
+        except (TransportError, ProtocolError, SDKError) as err:
+            raise HomeAssistantError(f"Reload plugins failed: {err}") from err
+
+    async def async_set_display_mode(self, width: int, height: int, refresh_rate: float) -> Any:
+        """Request an explicit output display resolution and refresh rate."""
+        client = self._require_client()
+        try:
+            return await client.default.set_display_mode(
+                body=DisplayMode(width=width, height=height, refresh_rate=refresh_rate)
             )
-            return result if isinstance(result, dict) else {"result": result}
-        except (TransportError, ProtocolError) as err:
-            raise HomeAssistantError(f"POST {path} failed: {err}") from err
+        except (TransportError, ProtocolError, SDKError) as err:
+            raise HomeAssistantError(f"Set display mode failed: {err}") from err
