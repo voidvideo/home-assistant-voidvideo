@@ -409,7 +409,14 @@ class VoidVideoConfigSelect(VoidVideoEntity, SelectEntity):
             TOPIC_CONFIG_LUT, "enabled", False
         ):
             return False
-        return bool(self._choices())
+        choices = self._choices()
+        if not choices:
+            return False
+        if self._spec.key == "hdr_tone_mapping_function":
+            current = self.coordinator.get_field(self._active_topic() or "", self._spec.field)
+            if isinstance(current, str) and current not in {val for val, _ in choices}:
+                return False
+        return True
 
     @property
     def options(self) -> list[str]:

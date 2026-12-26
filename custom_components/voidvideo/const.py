@@ -71,6 +71,7 @@ TOPIC_DIAG_BLACKBARS = "diagnostics/blackbars"
 TOPIC_DATA_METERING = "data/metering"
 
 TOPIC_CONFIG_VIDEO = "config/video"
+TOPIC_CONFIG_COLOR = "config/color"
 TOPIC_CONFIG_HDR = "config/hdr"
 TOPIC_CONFIG_SDR = "config/sdr"
 TOPIC_CONFIG_DISPLAY = "config/display"
@@ -86,6 +87,28 @@ EOTF_LABELS: dict[int, str] = {
     0: "SDR",
     1: "HLG",
     2: "HDR10 (PQ)",
+}
+
+# state/render.source_transfer & target_transfer (libplacebo pl_color_transfer).
+TRANSFER_LABELS: dict[int, str] = {
+    0: "Unknown",
+    1: "BT.1886",
+    2: "sRGB",
+    3: "Linear",
+    4: "Gamma 1.8",
+    5: "Gamma 2.0",
+    6: "Gamma 2.2",
+    7: "Gamma 2.4",
+    8: "Gamma 2.6",
+    9: "Gamma 2.8",
+    10: "ProPhoto",
+    11: "ST.428",
+    12: "PQ (HDR10)",
+    13: "HLG",
+    14: "V-Log",
+    15: "S-Log1",
+    16: "S-Log2",
+    17: "scRGB",
 }
 
 SETTING_SLOT_COUNT = 10

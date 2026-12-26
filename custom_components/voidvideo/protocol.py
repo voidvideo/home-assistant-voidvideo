@@ -103,7 +103,7 @@ def core_command_action(topic: str, payload: Any = None) -> dict[str, Any]:
     """Build a core `publish` command action for `/api/v1/actions`."""
     return {
         "kind": "publish",
-        "owner": "core",
+        "owner": {"kind": "core"},
         "topic": topic,
         "payload": encode_msgpack(payload),
     }

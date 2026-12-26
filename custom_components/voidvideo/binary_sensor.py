@@ -75,6 +75,10 @@ def _update_available(c: VoidVideoCoordinator) -> bool | None:
     if upd.get("update_pending"):
         return True
     available = upd.get("available_updates")
+    if isinstance(available, str):
+        return available.isdigit() and int(available) > 0
+    if isinstance(available, int):
+        return available > 0
     return bool(isinstance(available, list) and len(available) > 0)
 
 

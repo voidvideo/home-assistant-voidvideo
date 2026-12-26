@@ -36,7 +36,7 @@ This integration syncs live OpenAPI/AsyncAPI contracts directly from your connec
 
 High-priority state transitions immediately fire `voidvideo_event` on the Home Assistant event bus:
 
-- `kind: aspect_ratio_changed` — `aspect_ratio`, `previous_aspect_ratio`, `measured_aspect_ratio`, `locked`, `frame_width`, `frame_height`
+- `kind: aspect_ratio_changed` — `aspect_ratio`, `previous_aspect_ratio`, `measured_aspect_ratio`, `label`, `valid`, `locked`, `frame_width`, `frame_height` (fires with `valid: false` when signal is lost so masking and lighting automations can reset)
 - `kind: signal_format_changed` — `format`, `previous_format`, `hdr`, `lldv`, `width`, `height`, `frame_rate`
 - `kind: setting_slot_changed` — `slot`, `previous_slot`, `name`
 - `kind: screen_preset_changed` — `preset_id`, `previous_preset_id`, `name`
@@ -53,25 +53,78 @@ High-priority state transitions immediately fire `voidvideo_event` on the Home A
 
 ## Example Automations
 
-### Trigger Scope Masking / Lens Memory on Aspect Ratio Lock
+### Horizontal Masking Cover (16:9 Default to 2.4:1 Scope) with Signal-Loss Reset
 
 ```yaml
-alias: Scope Masking on 2.39 Aspect Lock
-trigger:
-  - platform: event
+alias: Horizontal Screen Masking
+mode: restart
+triggers:
+  - trigger: event
     event_type: voidvideo_event
     event_data:
       kind: aspect_ratio_changed
-      locked: true
-condition:
-  - condition: template
-    value_template: "{{ trigger.event.data.aspect_ratio >= 2.25 }}"
-action:
-  - service: cover.set_cover_position
-    target:
-      entity_id: cover.cinema_masking
-    data:
-      position: 25
+actions:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ not trigger.event.data.valid }}"
+        sequence:
+          - action: cover.open_cover
+            target:
+              entity_id: cover.screen_masking
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.event.data.locked and (trigger.event.data.aspect_ratio | float(0)) >= 2.25 }}"
+        sequence:
+          - action: cover.set_cover_position
+            target:
+              entity_id: cover.screen_masking
+            data:
+              position: 25
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.event.data.locked and (trigger.event.data.aspect_ratio | float(0)) >= 1.82 and (trigger.event.data.aspect_ratio | float(0)) < 2.25 }}"
+        sequence:
+          - action: cover.set_cover_position
+            target:
+              entity_id: cover.screen_masking
+            data:
+              position: 90
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.event.data.locked and (trigger.event.data.aspect_ratio | float(0)) < 1.82 }}"
+        sequence:
+          - action: cover.open_cover
+            target:
+              entity_id: cover.screen_masking
+```
+
+### Turn Off Theater Lights on 2.40 Scope
+
+```yaml
+alias: Turn Off Theater Lights on Scope
+mode: restart
+triggers:
+  - trigger: event
+    event_type: voidvideo_event
+    event_data:
+      kind: aspect_ratio_changed
+actions:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.event.data.valid and trigger.event.data.locked and (trigger.event.data.aspect_ratio | float(0)) >= 2.25 }}"
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id: light.theater_lights
+      - conditions:
+          - condition: template
+            value_template: "{{ (not trigger.event.data.valid) or (trigger.event.data.locked and (trigger.event.data.aspect_ratio | float(0)) < 2.0) }}"
+        sequence:
+          - action: light.turn_on
+            target:
+              entity_id: light.theater_lights
 ```
 
 ### Switch Projector Picture Mode on HDR vs SDR

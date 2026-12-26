@@ -48,20 +48,15 @@ async def _validate_connection(
         health = await client.get_json("/api/v1/health")
         if not isinstance(health, Mapping) or health.get("status") != "ok":
             raise ProtocolError("unexpected /api/v1/health payload")
+        await client.sync_contracts()
+        async with client.events() as stream:
+            hydrated = await stream.hydrate()
         unique_id = f"{host.strip().lower()}:{port}"
-        try:
-            await client.sync_contracts()
-            async with client.events() as stream:
-                hydrated = await stream.hydrate()
-                device_hash = hydrated.get("state/device/hash")
-                if isinstance(device_hash, Mapping) and isinstance(
-                    device_hash.get("device_hash"), str
-                ):
-                    candidate = device_hash["device_hash"].strip()
-                    if candidate:
-                        unique_id = candidate
-        except (TransportError, ProtocolError) as err:
-            _LOGGER.debug("Using host:port fallback unique_id for %s: %s", base_url, err)
+        device_hash = hydrated.get("state/device/hash")
+        if isinstance(device_hash, Mapping) and isinstance(device_hash.get("device_hash"), str):
+            candidate = device_hash["device_hash"].strip()
+            if candidate:
+                unique_id = candidate
         return {"unique_id": unique_id, "base_url": base_url}
     finally:
         await client.aclose()

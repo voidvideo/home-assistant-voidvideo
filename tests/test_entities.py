@@ -101,6 +101,7 @@ def _install_ha_stubs() -> None:
     cv_mod = types.ModuleType("homeassistant.helpers.config_validation")
     cv_mod.string = str
     sys.modules["homeassistant.helpers.config_validation"] = cv_mod
+    helpers.config_validation = cv_mod
 
     dr_mod = types.ModuleType("homeassistant.helpers.device_registry")
     dr_mod.DeviceInfo = dict
@@ -206,6 +207,7 @@ from custom_components.voidvideo.const import (  # noqa: E402
     TOPIC_CONFIG_DISPLAY,
     TOPIC_CONFIG_HDR,
     TOPIC_CONFIG_LUT,
+    TOPIC_CONFIG_TONE_MAPPING_SLOT,
     TOPIC_CONFIG_VIDEO,
     TOPIC_DIAG_BLACKBARS,
     TOPIC_DIAG_STATS,
@@ -225,10 +227,12 @@ from custom_components.voidvideo.remote import VoidVideoRemote  # noqa: E402
 from custom_components.voidvideo.select import (  # noqa: E402
     CONFIG_SELECTS,
     VoidVideoConfigSelect,
+    VoidVideoPluginSlotSelect,
     VoidVideoScreenPresetSelect,
     VoidVideoSettingSlotSelect,
 )
 from custom_components.voidvideo.sensor import SENSORS, VoidVideoSensor  # noqa: E402
+from custom_components.voidvideo.services import ALL_SERVICES, async_register_services  # noqa: E402
 from custom_components.voidvideo.switch import SWITCHES, VoidVideoSwitch  # noqa: E402
 
 
@@ -266,9 +270,39 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
                 "field_metadata": {
                     "output_primaries": {
                         "offered_choices": [
-                            {"value": "bt709", "label": "BT.709"},
-                            {"value": "bt2020", "label": "BT.2020"},
+                            {
+                                "value": [0xA5, *b"bt709"],
+                                "decoded_value": "bt709",
+                                "label": "BT.709",
+                            },
+                            {
+                                "value": [0xA6, *b"bt2020"],
+                                "decoded_value": "bt2020",
+                                "label": "BT.2020",
+                            },
                         ]
+                    }
+                },
+            },
+            {
+                "topic": TOPIC_CONFIG_VIDEO,
+                "field_metadata": {
+                    "frame_mixer": {
+                        "offered_choices": [],
+                        "dynamic_choices": {
+                            "choices": [
+                                {
+                                    "value": [0xA4, *b"none"],
+                                    "decoded_value": "none",
+                                    "label": "None",
+                                },
+                                {
+                                    "value": [0xAA, *b"oversample"],
+                                    "decoded_value": "oversample",
+                                    "label": "Oversample",
+                                },
+                            ]
+                        },
                     }
                 },
             },
@@ -276,7 +310,26 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
                 "topic": TOPIC_CONFIG_DISPLAY,
                 "fields": {"white_level": {"minimum": 10.0, "maximum": 10000.0, "increment": 1.0}},
             },
-        ]
+        ],
+        "topic_schemas": [
+            {
+                "topic": TOPIC_CONFIG_TONE_MAPPING_SLOT,
+                "root_metadata": {
+                    "offered_choices": [
+                        {"value": [0xA4, *b"clip"], "decoded_value": "clip", "label": "Clip"},
+                    ],
+                    "dynamic_choices": {
+                        "choices": [
+                            {
+                                "value": [0xBA, *b"net.voidvideo.tonemap.bright"],
+                                "decoded_value": "net.voidvideo.tonemap.bright",
+                                "label": "Void Bright",
+                            },
+                        ]
+                    },
+                },
+            }
+        ],
     }
     coord.data = {
         TOPIC_SIGNAL_CONTENT: {
@@ -326,7 +379,12 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
             "hdr_supported": True,
             "current_mode": {"width": 3840, "height": 2160, "refresh_rate": 23.976},
         },
-        TOPIC_RENDER: {"display_lut_active": True, "display_lut_status": "Active"},
+        TOPIC_RENDER: {
+            "display_lut_active": True,
+            "display_lut_status": "Active",
+            "source_transfer": 1,
+            "target_transfer": 6,
+        },
         TOPIC_CONFIG_LUT: {"enabled": True},
         TOPIC_CONFIG_HDR: {"output_primaries": "bt2020", "tone_exposure": 1.0},
         TOPIC_CONFIG_DISPLAY: {
@@ -334,7 +392,9 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
             "black_level": 0.01,
             "hdr_output_enabled": True,
         },
-        TOPIC_CONFIG_VIDEO: {"deband_enabled": False},
+        TOPIC_CONFIG_VIDEO: {"deband_enabled": False, "frame_mixer": "oversample"},
+        TOPIC_CONFIG_TONE_MAPPING_SLOT: "net.voidvideo.tonemap.bright",
+        TOPIC_UPDATE: {"channel": "develop", "update_pending": False, "available_updates": "0"},
         TOPIC_DIAG_STATS: {"render_fps": 23.976, "dropped_frames": 2, "latency_ms": 18.4},
         TOPIC_SYSTEM_POWER: {
             "active": None,
@@ -488,3 +548,77 @@ async def test_beta_processor_compatibility_without_develop_topics() -> None:
     sensors = {d.key: VoidVideoSensor(coord, d) for d in SENSORS}
     assert sensors["update_channel"].native_value == "beta"
     assert sensors["software_version"].extra_state_attributes["channel"] == "beta"
+
+
+@pytest.mark.asyncio
+async def test_dynamic_choices_topic_schemas_transfers_updates_and_ar_clear() -> None:
+    import inspect
+
+    coord, bus = _make_coordinator()
+
+    # Dynamic choices (frame_mixer) and topic_schemas (tone_mapper) decode decoded_value
+    fm_spec = next(s for s in CONFIG_SELECTS if s.key == "frame_mixer")
+    fm = VoidVideoConfigSelect(coord, fm_spec)
+    assert fm.available is True
+    assert fm.options == ["None", "Oversample"]
+    assert fm.current_option == "Oversample"
+    await fm.async_select_option("None")
+    coord.client.patch_section.assert_awaited_with("video", {"frame_mixer": "none"})
+
+    tm = VoidVideoPluginSlotSelect(
+        coord,
+        key="tone_mapper",
+        name="Tone mapper",
+        icon="mdi:hdr",
+        slot_id="tone_mapping",
+        topic=TOPIC_CONFIG_TONE_MAPPING_SLOT,
+    )
+    assert tm.available is True
+    assert tm.options == ["Clip", "Void Bright"]
+    assert tm.current_option == "Void Bright"
+
+    # Transfer labels map libplacebo enum ints to readable strings
+    sensors = {d.key: VoidVideoSensor(coord, d) for d in SENSORS}
+    assert sensors["source_transfer"].native_value == "BT.1886"
+    assert sensors["target_transfer"].native_value == "Gamma 2.2"
+
+    # update_available parses stringified u64 counts ("0" vs "2")
+    bs = {d.key: VoidVideoBinarySensor(coord, d) for d in BINARY_SENSORS}
+    assert bs["update_available"].is_on is False
+    coord.data[TOPIC_UPDATE]["available_updates"] = "2"
+    assert bs["update_available"].is_on is True
+
+    # aspect_ratio_changed fires on signal loss / snap_value_valid=False so masking resets
+    await coord._handle_event(
+        {
+            "type": "state.updated",
+            "topic": TOPIC_SIGNAL_ASPECT_RATIO,
+            "data": {
+                **coord.data[TOPIC_SIGNAL_ASPECT_RATIO],
+                "snap_value_valid": False,
+                "snap_aspect_ratio": 0.0,
+                "locked": 0,
+            },
+        }
+    )
+    assert bus.events[-1][0] == EVENT_VOIDVIDEO
+    assert bus.events[-1][1]["kind"] == "aspect_ratio_changed"
+    assert bus.events[-1][1]["valid"] is False
+    assert bus.events[-1][1]["aspect_ratio"] is None
+    assert bus.events[-1][1]["previous_aspect_ratio"] == 2.39
+
+    # All registered HA services must be real coroutine functions (never lambdas)
+    registered: dict[str, Any] = {}
+
+    class _FakeServices:
+        def has_service(self, domain: str, name: str) -> bool:
+            return (domain, name) in registered
+
+        def async_register(self, domain: str, name: str, handler: Any, schema: Any = None) -> None:
+            registered[(domain, name)] = handler
+
+    fake_hass = types.SimpleNamespace(services=_FakeServices(), data={"voidvideo": {"e1": coord}})
+    await async_register_services(fake_hass)
+    for name in ALL_SERVICES:
+        handler = registered[("voidvideo", name)]
+        assert inspect.iscoroutinefunction(handler), f"service {name} must be async def"

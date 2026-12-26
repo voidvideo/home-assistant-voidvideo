@@ -49,7 +49,7 @@ def test_power_and_core_command_actions() -> None:
     cmd = protocol.core_command_action("cmd/blackbar/benchmark")
     assert cmd == {
         "kind": "publish",
-        "owner": "core",
+        "owner": {"kind": "core"},
         "topic": "cmd/blackbar/benchmark",
         "payload": [0xC0],
     }
@@ -63,3 +63,20 @@ def test_format_aspect_ratio_label() -> None:
     assert protocol.format_aspect_ratio_label(1.85) == "1.85 (Flat)"
     assert protocol.format_aspect_ratio_label(2.39) == "2.39 (Scope)"
     assert protocol.format_aspect_ratio_label(2.76) == "2.76"
+
+
+def test_owner_actions_validate_against_voidvideo_client_contracts() -> None:
+    try:
+        from voidvideo_client.validation import Contracts
+    except ImportError:
+        return
+    contracts = Contracts()
+    schema = {"$ref": "#/components/schemas/OwnerAction"}
+    for action in (
+        protocol.setting_slot_action("select", 1),
+        protocol.setting_slot_action("rename", 1, "HDR Movies"),
+        protocol.plugin_slot_action("tone_mapping", "net.voidvideo.tonemap.balanced"),
+        protocol.power_action("restart"),
+        protocol.core_command_action("cmd/blackbar/benchmark"),
+    ):
+        contracts.validate(schema, action)

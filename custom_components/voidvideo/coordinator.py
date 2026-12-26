@@ -26,6 +26,7 @@ from .const import (
     EOTF_LABELS,
     EVENT_VOIDVIDEO,
     THROTTLED_TOPICS,
+    TOPIC_CONFIG_COLOR,
     TOPIC_DEVICE_HASH,
     TOPIC_EVENT_CAPTURE,
     TOPIC_EVENT_DISPLAY_OP,
@@ -39,7 +40,13 @@ from .const import (
     TOPIC_SYSTEM,
     TOPIC_UI_TOAST,
 )
-from .protocol import core_command_action, plugin_slot_action, power_action, setting_slot_action
+from .protocol import (
+    core_command_action,
+    format_aspect_ratio_label,
+    plugin_slot_action,
+    power_action,
+    setting_slot_action,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -230,8 +237,8 @@ class VoidVideoCoordinator:
             payload = copy.deepcopy(event.get("data"))
             self.data[topic] = payload
             self._emit_automation_events(topic, previous, payload)
-            if topic == TOPIC_PLUGINS_CATALOG:
-                # Plugins reloaded/changed; refresh owner choice lists & contracts asynchronously.
+            if topic in {TOPIC_PLUGINS_CATALOG, TOPIC_CONFIG_COLOR}:
+                # Plugins or custom color spaces changed; refresh owner choice lists & contracts.
                 self.hass.async_create_task(self._refresh_contracts_bg())
         elif kind in {"state.unavailable", "state.removed"}:
             self.data.pop(topic, None)
@@ -284,23 +291,60 @@ class VoidVideoCoordinator:
         if topic == TOPIC_SIGNAL_SCENE_CHANGE and self.emit_scene_events:
             self._fire_event("scene_change", {"data": current})
             return
-        if topic == TOPIC_SIGNAL_ASPECT_RATIO and isinstance(current, Mapping):
-            old_snap = previous.get("snap_aspect_ratio") if isinstance(previous, Mapping) else None
-            new_snap = current.get("snap_aspect_ratio")
-            old_locked = bool(previous.get("locked")) if isinstance(previous, Mapping) else None
-            new_locked = bool(current.get("locked"))
-            if (old_snap != new_snap or old_locked != new_locked) and current.get(
-                "snap_value_valid"
-            ):
+        if topic == TOPIC_SIGNAL_ASPECT_RATIO:
+            old_valid = (
+                bool(previous.get("snap_value_valid")) if isinstance(previous, Mapping) else False
+            )
+            old_snap = previous.get("snap_aspect_ratio") if old_valid else None
+            old_locked = bool(previous.get("locked")) if old_valid else False
+            if isinstance(current, Mapping):
+                new_valid = bool(current.get("snap_value_valid"))
+                new_snap = current.get("snap_aspect_ratio") if new_valid else None
+                new_locked = bool(current.get("locked")) if new_valid else False
+                if new_valid and (
+                    not old_valid or old_snap != new_snap or old_locked != new_locked
+                ):
+                    self._fire_event(
+                        "aspect_ratio_changed",
+                        {
+                            "aspect_ratio": new_snap,
+                            "previous_aspect_ratio": old_snap,
+                            "measured_aspect_ratio": current.get("measured_aspect_ratio"),
+                            "label": format_aspect_ratio_label(
+                                float(new_snap) if isinstance(new_snap, (int, float)) else None
+                            ),
+                            "valid": True,
+                            "locked": new_locked,
+                            "frame_width": current.get("frame_width"),
+                            "frame_height": current.get("frame_height"),
+                        },
+                    )
+                elif old_valid and not new_valid:
+                    self._fire_event(
+                        "aspect_ratio_changed",
+                        {
+                            "aspect_ratio": None,
+                            "previous_aspect_ratio": old_snap,
+                            "measured_aspect_ratio": None,
+                            "label": None,
+                            "valid": False,
+                            "locked": False,
+                            "frame_width": current.get("frame_width"),
+                            "frame_height": current.get("frame_height"),
+                        },
+                    )
+            elif old_valid:
                 self._fire_event(
                     "aspect_ratio_changed",
                     {
-                        "aspect_ratio": new_snap,
+                        "aspect_ratio": None,
                         "previous_aspect_ratio": old_snap,
-                        "measured_aspect_ratio": current.get("measured_aspect_ratio"),
-                        "locked": new_locked,
-                        "frame_width": current.get("frame_width"),
-                        "frame_height": current.get("frame_height"),
+                        "measured_aspect_ratio": None,
+                        "label": None,
+                        "valid": False,
+                        "locked": False,
+                        "frame_width": None,
+                        "frame_height": None,
                     },
                 )
             return
@@ -414,30 +458,53 @@ class VoidVideoCoordinator:
         return default
 
     def field_choices(self, topic: str, field: str | None = None) -> list[tuple[Any, str]]:
-        """Read `(wire_value, label)` pairs from `/api/v1/contracts` metadata."""
-        schemas = self.owner_contracts.get("config_schemas")
-        if not isinstance(schemas, list):
-            return []
-        for schema in schemas:
-            if not isinstance(schema, Mapping) or schema.get("topic") != topic:
+        """Read `(wire_value, label)` pairs from `/api/v1/contracts` metadata.
+
+        Searches both `config_schemas` and `topic_schemas`, combines `offered_choices`
+        and `dynamic_choices.choices`, and reads JSON `decoded_value` when present
+        (because `value` carries raw MessagePack bytes on the wire).
+        """
+        collections = (
+            self.owner_contracts.get("config_schemas"),
+            self.owner_contracts.get("topic_schemas"),
+        )
+        for schemas in collections:
+            if not isinstance(schemas, list):
                 continue
-            if field is None:
-                meta = schema.get("root_metadata")
-            else:
-                meta = (schema.get("field_metadata") or {}).get(field)
-            if not isinstance(meta, Mapping):
-                continue
-            choices = meta.get("offered_choices")
-            if not isinstance(choices, list):
-                continue
-            result: list[tuple[Any, str]] = []
-            for item in choices:
-                if not isinstance(item, Mapping) or item.get("disabled"):
+            for schema in schemas:
+                if not isinstance(schema, Mapping) or schema.get("topic") != topic:
                     continue
-                value = item.get("value")
-                label = str(item.get("label") or value)
-                result.append((value, label))
-            return result
+                if field is None:
+                    meta = schema.get("root_metadata")
+                else:
+                    meta = (schema.get("field_metadata") or {}).get(field)
+                if not isinstance(meta, Mapping):
+                    continue
+                raw_lists: list[list[Any]] = []
+                offered = meta.get("offered_choices")
+                if isinstance(offered, list):
+                    raw_lists.append(offered)
+                dynamic = meta.get("dynamic_choices")
+                if isinstance(dynamic, Mapping) and isinstance(dynamic.get("choices"), list):
+                    raw_lists.append(dynamic["choices"])
+                result: list[tuple[Any, str]] = []
+                seen_values: list[Any] = []
+                for choices in raw_lists:
+                    for item in choices:
+                        if not isinstance(item, Mapping) or item.get("disabled"):
+                            continue
+                        value = (
+                            item["decoded_value"] if "decoded_value" in item else item.get("value")
+                        )
+                        if value is None or any(
+                            type(existing) is type(value) and existing == value
+                            for existing in seen_values
+                        ):
+                            continue
+                        seen_values.append(value)
+                        label = str(item.get("label") or value)
+                        result.append((value, label))
+                return result
         return []
 
     def field_range(

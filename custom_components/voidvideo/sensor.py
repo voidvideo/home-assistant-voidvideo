@@ -17,6 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import VoidVideoConfigEntry
 from .const import (
+    TOPIC_CAPTURE_INPUTS,
     TOPIC_CAPTURE_SELECTION,
     TOPIC_DATA_METERING,
     TOPIC_DIAG_BLACKBARS,
@@ -31,6 +32,7 @@ from .const import (
     TOPIC_SIGNAL_CONTENT,
     TOPIC_SYSTEM,
     TOPIC_UPDATE,
+    TRANSFER_LABELS,
 )
 from .coordinator import VoidVideoCoordinator, format_signal_mode
 from .entity import VoidVideoEntity
@@ -181,6 +183,32 @@ def _active_preset_attrs(c: VoidVideoCoordinator) -> dict[str, Any]:
     }
 
 
+def _active_capture_input(c: VoidVideoCoordinator) -> str | None:
+    selected = c.get_field(TOPIC_CAPTURE_SELECTION, "selected")
+    if not isinstance(selected, str) or not selected:
+        return None
+    inputs = c.get_topic(TOPIC_CAPTURE_INPUTS)
+    if isinstance(inputs, list):
+        for item in inputs:
+            if isinstance(item, Mapping) and (
+                item.get("id") == selected or item.get("name") == selected
+            ):
+                label = item.get("display_name") or item.get("name")
+                if isinstance(label, str) and label:
+                    return label
+    return selected
+
+
+def _active_capture_input_attrs(c: VoidVideoCoordinator) -> dict[str, Any]:
+    if c.get_topic(TOPIC_CAPTURE_SELECTION) is None:
+        return {}
+    return {
+        "input_id": c.get_field(TOPIC_CAPTURE_SELECTION, "selected"),
+        "switching": c.get_field(TOPIC_CAPTURE_SELECTION, "switching"),
+        "message": c.get_field(TOPIC_CAPTURE_SELECTION, "message"),
+    }
+
+
 def _output_mode(c: VoidVideoCoordinator) -> str | None:
     display = c.get_topic(TOPIC_DISPLAY)
     if not isinstance(display, Mapping):
@@ -235,6 +263,15 @@ def _metering_value(c: VoidVideoCoordinator, field: str) -> float | None:
     raw = m.get("raw")
     if isinstance(raw, Mapping) and isinstance(raw.get(field), (int, float)):
         return round(float(raw[field]), 2)
+    return None
+
+
+def _transfer_label(c: VoidVideoCoordinator, field: str) -> str | None:
+    val = c.get_field(TOPIC_RENDER, field)
+    if isinstance(val, int):
+        return TRANSFER_LABELS.get(val, f"Unknown ({val})")
+    if isinstance(val, str) and val:
+        return val
     return None
 
 
@@ -334,16 +371,9 @@ SENSORS: tuple[VoidVideoSensorDescription, ...] = (
         key="active_capture_input",
         name="Active capture input",
         icon="mdi:video-input-hdmi",
-        topics=(TOPIC_CAPTURE_SELECTION,),
-        value_fn=lambda c: c.get_field(TOPIC_CAPTURE_SELECTION, "selected"),
-        attrs_fn=lambda c: (
-            {
-                "switching": c.get_field(TOPIC_CAPTURE_SELECTION, "switching"),
-                "message": c.get_field(TOPIC_CAPTURE_SELECTION, "message"),
-            }
-            if c.get_topic(TOPIC_CAPTURE_SELECTION) is not None
-            else {}
-        ),
+        topics=(TOPIC_CAPTURE_SELECTION, TOPIC_CAPTURE_INPUTS),
+        value_fn=_active_capture_input,
+        attrs_fn=_active_capture_input_attrs,
     ),
     VoidVideoSensorDescription(
         key="output_display_mode",
@@ -376,7 +406,7 @@ SENSORS: tuple[VoidVideoSensorDescription, ...] = (
         icon="mdi:sine-wave",
         entity_category=EntityCategory.DIAGNOSTIC,
         topics=(TOPIC_RENDER,),
-        value_fn=lambda c: c.get_field(TOPIC_RENDER, "source_transfer"),
+        value_fn=lambda c: _transfer_label(c, "source_transfer"),
     ),
     VoidVideoSensorDescription(
         key="target_transfer",
@@ -384,7 +414,7 @@ SENSORS: tuple[VoidVideoSensorDescription, ...] = (
         icon="mdi:sine-wave",
         entity_category=EntityCategory.DIAGNOSTIC,
         topics=(TOPIC_RENDER,),
-        value_fn=lambda c: c.get_field(TOPIC_RENDER, "target_transfer"),
+        value_fn=lambda c: _transfer_label(c, "target_transfer"),
     ),
     # Real-time HDR metering sensors (opt-in for dynamic iris / bias-lighting automations).
     VoidVideoSensorDescription(

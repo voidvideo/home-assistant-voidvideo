@@ -103,22 +103,35 @@ async def async_register_services(hass: HomeAssistant) -> None:
             }
         ),
     )
+
+    async def handle_select_slot(call: ServiceCall) -> None:
+        await handle_slot("select", call)
+
+    async def handle_save_slot(call: ServiceCall) -> None:
+        await handle_slot("save", call)
+
+    async def handle_rename_slot(call: ServiceCall) -> None:
+        await handle_slot("rename", call)
+
+    async def handle_clear_slot(call: ServiceCall) -> None:
+        await handle_slot("clear", call)
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_SELECT_SETTING_SLOT,
-        lambda call: handle_slot("select", call),
+        handle_select_slot,
         schema=vol.Schema({vol.Required("slot"): SLOT_SCHEMA, vol.Optional("entry_id"): cv.string}),
     )
     hass.services.async_register(
         DOMAIN,
         SERVICE_SAVE_SETTING_SLOT,
-        lambda call: handle_slot("save", call),
+        handle_save_slot,
         schema=vol.Schema({vol.Required("slot"): SLOT_SCHEMA, vol.Optional("entry_id"): cv.string}),
     )
     hass.services.async_register(
         DOMAIN,
         SERVICE_RENAME_SETTING_SLOT,
-        lambda call: handle_slot("rename", call),
+        handle_rename_slot,
         schema=vol.Schema(
             {
                 vol.Required("slot"): SLOT_SCHEMA,
@@ -130,7 +143,7 @@ async def async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN,
         SERVICE_CLEAR_SETTING_SLOT,
-        lambda call: handle_slot("clear", call),
+        handle_clear_slot,
         schema=vol.Schema({vol.Required("slot"): SLOT_SCHEMA, vol.Optional("entry_id"): cv.string}),
     )
     hass.services.async_register(

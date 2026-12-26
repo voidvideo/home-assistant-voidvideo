@@ -139,7 +139,13 @@ class VoidVideoNumber(VoidVideoEntity, NumberEntity):
         val = self.coordinator.get_field(
             self.entity_description.topic, self.entity_description.field
         )
-        return float(val) if isinstance(val, (int, float)) else None
+        if not isinstance(val, (int, float)):
+            return None
+        step = self.native_step
+        decimals = (
+            max(0, len(f"{step:.6f}".rstrip("0").split(".")[1])) if "." in f"{step:.6f}" else 0
+        )
+        return round(float(val), decimals)
 
     async def async_set_native_value(self, value: float) -> None:
         section = self.entity_description.topic.removeprefix("config/")
