@@ -1,4 +1,4 @@
-"""Tests for MessagePack builders, aspect formatting, and owner actions."""
+"""Tests for JSON owner-action builders and aspect formatting."""
 
 from __future__ import annotations
 
@@ -12,46 +12,51 @@ protocol = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(protocol)
 
 
-def test_encode_msgpack_primitives_and_utf8_strings() -> None:
-    assert protocol.encode_msgpack(None) == [0xC0]
-    assert protocol.encode_msgpack(False) == [0xC2]
-    assert protocol.encode_msgpack(True) == [0xC3]
-    assert protocol.encode_msgpack(0) == [0x00]
-    assert protocol.encode_msgpack(9) == [0x09]
-    assert protocol.encode_msgpack("ok") == [0xA2, ord("o"), ord("k")]
-    # >31 bytes uses str8 (0xd9)
-    long_name = "A" * 32
-    encoded = protocol.encode_msgpack(long_name)
-    assert encoded[:2] == [0xD9, 32]
-    assert len(encoded) == 34
+def test_no_messagepack_encoder_exists_in_protocol() -> None:
+    assert not hasattr(protocol, "encode_msgpack")
+    source = PROTOCOL_PATH.read_text()
+    assert "msgpack" not in source.lower()
+    assert "messagepack" not in source.lower()
 
 
 def test_setting_slot_action_shape() -> None:
     action = protocol.setting_slot_action("rename", 3, "HDR Movies")
-    assert action["kind"] == "request"
-    assert action["request_topic"] == "service/setting-slots/mutate"
-    assert action["action"] == "request"
-    assert action["arguments"][0] == 0x83
+    assert action == {
+        "kind": "request",
+        "request_topic": "service/setting-slots/mutate",
+        "action": "request",
+        "arguments": {"operation": "rename", "slot": 3, "name": "HDR Movies"},
+    }
 
 
 def test_plugin_slot_action_shape() -> None:
     action = protocol.plugin_slot_action("tone_mapping", "net.voidvideo.tonemap")
-    assert action["kind"] == "request"
-    assert action["request_topic"] == "service/plugins/activation"
-    assert action["arguments"][0] == 0x82
+    assert action == {
+        "kind": "request",
+        "request_topic": "service/plugins/activation",
+        "action": "request",
+        "arguments": {
+            "form": "slot",
+            "value": {"slot_id": "tone_mapping", "selected": "net.voidvideo.tonemap"},
+        },
+    }
 
 
 def test_power_and_core_command_actions() -> None:
     power = protocol.power_action("restart")
-    assert power["request_topic"] == "service/system/power"
-    assert power["arguments"][0] == 0x81
+    assert power == {
+        "kind": "request",
+        "request_topic": "service/system/power",
+        "action": "request",
+        "arguments": {"action": "restart"},
+    }
 
     cmd = protocol.core_command_action("cmd/blackbar/benchmark")
     assert cmd == {
         "kind": "publish",
         "owner": {"kind": "core"},
         "topic": "cmd/blackbar/benchmark",
-        "payload": [0xC0],
+        "payload": None,
     }
 
 

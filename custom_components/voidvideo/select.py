@@ -417,7 +417,11 @@ class VoidVideoConfigSelect(VoidVideoEntity, SelectEntity):
     def available(self) -> bool:
         if not super().available:
             return False
-        if self._active_topic() is None:
+        topic = self._active_topic()
+        if topic is None:
+            return False
+        availability = self.coordinator.field_availability(topic, self._spec.field)
+        if availability is not None and availability.get("status") != "ready":
             return False
         if self._spec.blocked_by_display_lut and self.coordinator.get_field(
             TOPIC_CONFIG_LUT, "enabled", False
@@ -427,10 +431,25 @@ class VoidVideoConfigSelect(VoidVideoEntity, SelectEntity):
         if not choices:
             return False
         if self._spec.key == "hdr_tone_mapping_function":
-            current = self.coordinator.get_field(self._active_topic() or "", self._spec.field)
+            current = self.coordinator.get_field(topic, self._spec.field)
             if isinstance(current, str) and current not in {val for val, _ in choices}:
                 return False
         return True
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        topic = self._active_topic()
+        if topic is None:
+            return {}
+        availability = self.coordinator.field_availability(topic, self._spec.field)
+        if availability is None:
+            return {}
+        attrs: dict[str, Any] = {"availability_status": availability.get("status")}
+        if availability.get("reason"):
+            attrs["availability_reason"] = availability["reason"]
+        if availability.get("dependency"):
+            attrs["availability_dependency"] = availability["dependency"]
+        return attrs
 
     @property
     def options(self) -> list[str]:

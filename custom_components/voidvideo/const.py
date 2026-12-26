@@ -10,8 +10,21 @@ DEFAULT_NAME = "VoidVideo"
 DEFAULT_PORT = 9100
 
 CONF_USE_TLS = "use_tls"
+CONF_API_TOKEN = "api_token"
 CONF_TELEMETRY_INTERVAL = "telemetry_interval"
 CONF_EMIT_SCENE_EVENTS = "emit_scene_events"
+
+# Server-side WebSocket topic subscription patterns used by Home Assistant.
+WS_SUBSCRIPTION_TOPICS: tuple[str, ...] = (
+    "state/*",
+    "config/*",
+    "plugins/catalog",
+    "diagnostics/blackbars",
+    "diagnostics/stats",
+    "data/metering",
+    "ui/toast",
+    "event/*",
+)
 
 DEFAULT_TELEMETRY_INTERVAL = 1.0
 MIN_TELEMETRY_INTERVAL = 0.25
@@ -82,33 +95,34 @@ TOPIC_CONFIG_CAPTURE = "config/capture"
 TOPIC_CONFIG_ZOOM = "config/zoom"
 TOPIC_CONFIG_TONE_MAPPING_SLOT = "config/plugins/slots/tone_mapping/selected"
 
-# state/signal/content.eotf_type wire values (0=SDR, 1=HLG, 2=PQ).
-EOTF_LABELS: dict[int, str] = {
-    0: "SDR",
-    1: "HLG",
-    2: "HDR10 (PQ)",
+# state/signal/content.eotf_type semantic enum labels.
+EOTF_LABELS: dict[str, str] = {
+    "sdr": "SDR",
+    "hlg": "HLG",
+    "pq": "HDR10 (PQ)",
+    "unknown": "Unknown",
 }
 
-# state/render.source_transfer & target_transfer (libplacebo pl_color_transfer).
-TRANSFER_LABELS: dict[int, str] = {
-    0: "Unknown",
-    1: "BT.1886",
-    2: "sRGB",
-    3: "Linear",
-    4: "Gamma 1.8",
-    5: "Gamma 2.0",
-    6: "Gamma 2.2",
-    7: "Gamma 2.4",
-    8: "Gamma 2.6",
-    9: "Gamma 2.8",
-    10: "ProPhoto",
-    11: "ST.428",
-    12: "PQ (HDR10)",
-    13: "HLG",
-    14: "V-Log",
-    15: "S-Log1",
-    16: "S-Log2",
-    17: "scRGB",
+# state/render.source_transfer & target_transfer semantic enum labels.
+TRANSFER_LABELS: dict[str, str] = {
+    "unknown": "Unknown",
+    "bt1886": "BT.1886",
+    "srgb": "sRGB",
+    "linear": "Linear",
+    "gamma18": "Gamma 1.8",
+    "gamma20": "Gamma 2.0",
+    "gamma22": "Gamma 2.2",
+    "gamma24": "Gamma 2.4",
+    "gamma26": "Gamma 2.6",
+    "gamma28": "Gamma 2.8",
+    "prophoto": "ProPhoto",
+    "st428": "ST.428",
+    "pq": "PQ (HDR10)",
+    "hlg": "HLG",
+    "v_log": "V-Log",
+    "s_log1": "S-Log1",
+    "s_log2": "S-Log2",
+    "scrgb": "scRGB",
 }
 
 SETTING_SLOT_COUNT = 10

@@ -27,7 +27,7 @@ from .const import (
     TOPIC_SIGNAL_PRESENT,
     TOPIC_UPDATE,
 )
-from .coordinator import VoidVideoCoordinator
+from .coordinator import VoidVideoCoordinator, is_hdr_content
 from .entity import VoidVideoEntity
 
 
@@ -47,13 +47,7 @@ def _signal_present(c: VoidVideoCoordinator) -> bool | None:
 
 
 def _hdr_active(c: VoidVideoCoordinator) -> bool:
-    content = c.get_topic(TOPIC_SIGNAL_CONTENT)
-    if not isinstance(content, Mapping):
-        return False
-    if content.get("lldv_active"):
-        return True
-    eotf = content.get("eotf_type")
-    return isinstance(eotf, int) and eotf > 0
+    return is_hdr_content(c.get_topic(TOPIC_SIGNAL_CONTENT))
 
 
 def _lldv_active(c: VoidVideoCoordinator) -> bool:
@@ -75,11 +69,9 @@ def _update_available(c: VoidVideoCoordinator) -> bool | None:
     if upd.get("update_pending"):
         return True
     available = upd.get("available_updates")
-    if isinstance(available, str):
-        return available.isdigit() and int(available) > 0
-    if isinstance(available, int):
+    if isinstance(available, int) and not isinstance(available, bool):
         return available > 0
-    return bool(isinstance(available, list) and len(available) > 0)
+    return False
 
 
 BINARY_SENSORS: tuple[VoidVideoBinarySensorDescription, ...] = (

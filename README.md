@@ -12,7 +12,7 @@ Connects directly over VoidVideo's WebSocket bus (`/api/v1/ws`) with live contra
 1. Open **HACS** in Home Assistant → **Integrations** → menu (`⋮`) → **Custom repositories**.
 2. Add `https://github.com/voidvideo/home-assistant-voidvideo` with category **Integration**.
 3. Install **VoidVideo** and restart Home Assistant.
-4. Go to **Settings → Devices & Services → Add Integration → VoidVideo** and enter your processor's host/IP and port (`9100`).
+4. VoidVideo processors on the same local network are discovered automatically in **Settings → Devices & Services**, or add manually via **Add Integration → VoidVideo** using your processor's host/IP, port (`9100`), and optional API Bearer token if authentication is enabled.
 
 ## Versioning & Processor Channels (`beta` vs `develop`)
 

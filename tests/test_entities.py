@@ -299,17 +299,14 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
                 "field_metadata": {
                     "output_primaries": {
                         "offered_choices": [
-                            {
-                                "value": [0xA5, *b"bt709"],
-                                "decoded_value": "bt709",
-                                "label": "BT.709",
-                            },
-                            {
-                                "value": [0xA6, *b"bt2020"],
-                                "decoded_value": "bt2020",
-                                "label": "BT.2020",
-                            },
-                        ]
+                            {"value": "bt709", "label": "BT.709"},
+                            {"value": "bt2020", "label": "BT.2020"},
+                        ],
+                        "availability": {
+                            "status": "inapplicable",
+                            "reason": "condition_not_met:config/lut.enabled",
+                            "dependency": "config/lut",
+                        },
                     }
                 },
             },
@@ -320,18 +317,11 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
                         "offered_choices": [],
                         "dynamic_choices": {
                             "choices": [
-                                {
-                                    "value": [0xA4, *b"none"],
-                                    "decoded_value": "none",
-                                    "label": "None",
-                                },
-                                {
-                                    "value": [0xAA, *b"oversample"],
-                                    "decoded_value": "oversample",
-                                    "label": "Oversample",
-                                },
+                                {"value": "none", "label": "None"},
+                                {"value": "oversample", "label": "Oversample"},
                             ]
                         },
+                        "availability": {"status": "ready"},
                     }
                 },
             },
@@ -345,13 +335,12 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
                 "topic": TOPIC_CONFIG_TONE_MAPPING_SLOT,
                 "root_metadata": {
                     "offered_choices": [
-                        {"value": [0xA4, *b"clip"], "decoded_value": "clip", "label": "Clip"},
+                        {"value": "clip", "label": "Clip"},
                     ],
                     "dynamic_choices": {
                         "choices": [
                             {
-                                "value": [0xBA, *b"net.voidvideo.tonemap.bright"],
-                                "decoded_value": "net.voidvideo.tonemap.bright",
+                                "value": "net.voidvideo.tonemap.bright",
                                 "label": "Void Bright",
                             },
                         ]
@@ -362,11 +351,13 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
     }
     coord.data = {
         TOPIC_SIGNAL_CONTENT: {
-            "eotf_type": 2,
+            "eotf_type": "pq",
             "lldv_active": False,
             "frame_width": 3840,
             "frame_height": 2160,
             "frame_rate": 23.976,
+            "source_primaries": "bt2020",
+            "target_primaries": "bt2020",
             "source_peak_nits": 1000.0,
         },
         TOPIC_SIGNAL_ASPECT_RATIO: {
@@ -374,7 +365,7 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
             "measured_aspect_ratio": 2.388,
             "snap_value_valid": True,
             "measured_value_valid": True,
-            "locked": 1,
+            "locked": True,
             "frame_width": 3840,
             "frame_height": 2160,
         },
@@ -385,6 +376,7 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
             "right": 0,
             "content_width": 3840,
             "content_height": 1608,
+            "locked": True,
         },
         TOPIC_SETTING_SLOTS: {
             "active_slot": 1,
@@ -411,8 +403,8 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
         TOPIC_RENDER: {
             "display_lut_active": True,
             "display_lut_status": "Active",
-            "source_transfer": 1,
-            "target_transfer": 6,
+            "source_transfer": "bt1886",
+            "target_transfer": "gamma22",
         },
         TOPIC_CONFIG_LUT: {"enabled": True},
         TOPIC_CONFIG_HDR: {"output_primaries": "bt2020", "tone_exposure": 1.0},
@@ -423,7 +415,7 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
         },
         TOPIC_CONFIG_VIDEO: {"deband_enabled": False, "frame_mixer": "oversample"},
         TOPIC_CONFIG_TONE_MAPPING_SLOT: "net.voidvideo.tonemap.bright",
-        TOPIC_UPDATE: {"channel": "develop", "update_pending": False, "available_updates": "0"},
+        TOPIC_UPDATE: {"channel": "develop", "update_pending": False, "available_updates": 0},
         TOPIC_DIAG_STATS: {"render_fps": 23.976, "dropped_frames": 2, "latency_ms": 18.4},
         TOPIC_SYSTEM_POWER: {
             "active": None,
@@ -471,11 +463,19 @@ async def test_selects_switches_numbers_buttons_and_remote() -> None:
     await preset_sel.async_select_option("16:9 Flat")
     coord.client.select_screen_preset.assert_awaited_with("flat")
 
-    # HDR Output Primaries is unavailable while Display LUT is enabled, available when disabled
+    # HDR Output Primaries is unavailable while Display LUT is enabled (and exposes lock reason)
     hdr_prim_spec = next(s for s in CONFIG_SELECTS if s.key == "hdr_output_primaries")
     hdr_prim = VoidVideoConfigSelect(coord, hdr_prim_spec)
     assert hdr_prim.available is False
+    assert hdr_prim.extra_state_attributes["availability_status"] == "inapplicable"
+    assert (
+        hdr_prim.extra_state_attributes["availability_reason"]
+        == "condition_not_met:config/lut.enabled"
+    )
     coord.data[TOPIC_CONFIG_LUT]["enabled"] = False
+    coord.owner_contracts["config_schemas"][0]["field_metadata"]["output_primaries"][
+        "availability"
+    ] = {"status": "ready"}
     assert hdr_prim.available is True
     assert hdr_prim.current_option == "BT.2020"
     await hdr_prim.async_select_option("BT.709")
@@ -530,12 +530,19 @@ async def test_coordinator_fires_realtime_automation_events() -> None:
         {
             "type": "state.updated",
             "topic": TOPIC_SIGNAL_CONTENT,
-            "data": {**coord.data[TOPIC_SIGNAL_CONTENT], "eotf_type": 0},
+            "data": {**coord.data[TOPIC_SIGNAL_CONTENT], "eotf_type": "sdr"},
         }
     )
     assert bus.events[-1][1]["kind"] == "signal_format_changed"
     assert bus.events[-1][1]["format"] == "SDR"
     assert bus.events[-1][1]["previous_format"] == "HDR10 (PQ)"
+    assert bus.events[-1][1]["hdr"] is False
+
+    # contracts.changed triggers background contract refresh
+    scheduled: list[Any] = []
+    coord.hass.async_create_task = lambda coro: (scheduled.append(coro), coro.close())
+    await coord._handle_event({"type": "contracts.changed", "contract_hash": "abc123"})
+    assert len(scheduled) == 1
 
 
 @pytest.mark.asyncio
@@ -611,10 +618,10 @@ async def test_dynamic_choices_topic_schemas_transfers_updates_and_ar_clear() ->
     assert sensors["source_transfer"].native_value == "BT.1886"
     assert sensors["target_transfer"].native_value == "Gamma 2.2"
 
-    # update_available parses stringified u64 counts ("0" vs "2")
+    # update_available handles integer available_updates counts (0 vs 2)
     bs = {d.key: VoidVideoBinarySensor(coord, d) for d in BINARY_SENSORS}
     assert bs["update_available"].is_on is False
-    coord.data[TOPIC_UPDATE]["available_updates"] = "2"
+    coord.data[TOPIC_UPDATE]["available_updates"] = 2
     assert bs["update_available"].is_on is True
 
     # aspect_ratio_changed fires on signal loss / snap_value_valid=False so masking resets
@@ -626,7 +633,7 @@ async def test_dynamic_choices_topic_schemas_transfers_updates_and_ar_clear() ->
                 **coord.data[TOPIC_SIGNAL_ASPECT_RATIO],
                 "snap_value_valid": False,
                 "snap_aspect_ratio": 0.0,
-                "locked": 0,
+                "locked": False,
             },
         }
     )

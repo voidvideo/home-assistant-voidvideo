@@ -19,6 +19,7 @@ from voidvideo_client.generated.http.errors import SDKError
 from voidvideo_client.generated.models import DisplayMode
 
 from .const import (
+    CONF_API_TOKEN,
     CONF_EMIT_SCENE_EVENTS,
     CONF_TELEMETRY_INTERVAL,
     CONF_USE_TLS,
@@ -41,6 +42,7 @@ from .const import (
     TOPIC_SIGNAL_SCENE_CHANGE,
     TOPIC_SYSTEM,
     TOPIC_UI_TOAST,
+    WS_SUBSCRIPTION_TOPICS,
 )
 from .protocol import (
     core_command_action,
@@ -74,9 +76,19 @@ def format_signal_mode(content: Mapping[str, Any] | None) -> str:
     if content.get("lldv_active"):
         return "Dolby Vision (LLDV)"
     eotf = content.get("eotf_type")
-    if isinstance(eotf, int):
+    if isinstance(eotf, str):
         return EOTF_LABELS.get(eotf, f"Unknown ({eotf})")
     return "Unknown"
+
+
+def is_hdr_content(content: Mapping[str, Any] | None) -> bool:
+    """Return True when `state/signal/content` represents HDR or LLDV."""
+    if not isinstance(content, Mapping):
+        return False
+    if content.get("lldv_active"):
+        return True
+    eotf = content.get("eotf_type")
+    return isinstance(eotf, str) and eotf in {"hlg", "pq"}
 
 
 class VoidVideoCoordinator:
@@ -89,6 +101,10 @@ class VoidVideoCoordinator:
             entry.data[CONF_HOST],
             entry.data.get(CONF_PORT, DEFAULT_PORT),
             entry.data.get(CONF_USE_TLS, False),
+        )
+        raw_token = entry.data.get(CONF_API_TOKEN)
+        self.api_token: str | None = (
+            raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else None
         )
         self.client: AsyncVoidVideoClient | None = None
         self.connected = False
@@ -137,7 +153,11 @@ class VoidVideoCoordinator:
         session = async_get_clientsession(self.hass)
 
         def _create_client() -> AsyncVoidVideoClient:
-            client = AsyncVoidVideoClient(self.base_url, session=session)
+            client = AsyncVoidVideoClient(
+                self.base_url,
+                api_token=self.api_token,
+                session=session,
+            )
             # Warm the lazy generated resource in the executor so submodule imports
             # (including pydantic.type_adapter) never run on the event loop.
             _ = client.default
@@ -182,7 +202,7 @@ class VoidVideoCoordinator:
         assert self.client is not None
         await self.client.sync_contracts()
         try:
-            contracts = await self.client.get_json("/api/v1/contracts")
+            contracts = await self.client.get_json("/api/v1/contracts", use_etag=True)
             if isinstance(contracts, dict):
                 self.owner_contracts = contracts
         except (TransportError, ProtocolError) as err:
@@ -194,7 +214,7 @@ class VoidVideoCoordinator:
         while not self._stopped:
             assert self.client is not None
             try:
-                async with self.client.events() as stream:
+                async with self.client.events(topics=WS_SUBSCRIPTION_TOPICS) as stream:
                     hydrated = await stream.hydrate()
                     self.data = {k: copy.deepcopy(v) for k, v in hydrated.items()}
                     self.connected = True
@@ -237,6 +257,9 @@ class VoidVideoCoordinator:
 
     async def _handle_event(self, event: Mapping[str, Any]) -> None:
         kind = event.get("type")
+        if kind == "contracts.changed":
+            self.hass.async_create_task(self._refresh_contracts_bg())
+            return
         topic = event.get("topic")
         if not isinstance(topic, str):
             return
@@ -366,16 +389,7 @@ class VoidVideoCoordinator:
                     {
                         "format": new_fmt,
                         "previous_format": old_fmt,
-                        "hdr": bool(
-                            isinstance(current, Mapping)
-                            and (
-                                current.get("lldv_active")
-                                or (
-                                    isinstance(current.get("eotf_type"), int)
-                                    and current["eotf_type"] > 0
-                                )
-                            )
-                        ),
+                        "hdr": is_hdr_content(current if isinstance(current, Mapping) else None),
                         "lldv": bool(isinstance(current, Mapping) and current.get("lldv_active")),
                         "width": current.get("frame_width")
                         if isinstance(current, Mapping)
@@ -478,13 +492,7 @@ class VoidVideoCoordinator:
             return record.get(field, default)
         return default
 
-    def field_choices(self, topic: str, field: str | None = None) -> list[tuple[Any, str]]:
-        """Read `(wire_value, label)` pairs from `/api/v1/contracts` metadata.
-
-        Searches both `config_schemas` and `topic_schemas`, combines `offered_choices`
-        and `dynamic_choices.choices`, and reads JSON `decoded_value` when present
-        (because `value` carries raw MessagePack bytes on the wire).
-        """
+    def _field_metadata(self, topic: str, field: str | None = None) -> Mapping[str, Any] | None:
         collections = (
             self.owner_contracts.get("config_schemas"),
             self.owner_contracts.get("topic_schemas"),
@@ -499,34 +507,49 @@ class VoidVideoCoordinator:
                     meta = schema.get("root_metadata")
                 else:
                     meta = (schema.get("field_metadata") or {}).get(field)
-                if not isinstance(meta, Mapping):
+                if isinstance(meta, Mapping):
+                    return meta
+        return None
+
+    def field_availability(self, topic: str, field: str | None = None) -> Mapping[str, Any] | None:
+        """Read live gateway-evaluated `availability` (`status`, `reason`, `dependency`)."""
+        meta = self._field_metadata(topic, field)
+        if meta is None:
+            return None
+        availability = meta.get("availability")
+        return availability if isinstance(availability, Mapping) else None
+
+    def field_choices(self, topic: str, field: str | None = None) -> list[tuple[Any, str]]:
+        """Read `(wire_value, label)` pairs from `/api/v1/contracts` metadata.
+
+        Searches both `config_schemas` and `topic_schemas` and combines `offered_choices`
+        and `dynamic_choices.choices`.
+        """
+        meta = self._field_metadata(topic, field)
+        if meta is None:
+            return []
+        raw_lists: list[list[Any]] = []
+        offered = meta.get("offered_choices")
+        if isinstance(offered, list):
+            raw_lists.append(offered)
+        dynamic = meta.get("dynamic_choices")
+        if isinstance(dynamic, Mapping) and isinstance(dynamic.get("choices"), list):
+            raw_lists.append(dynamic["choices"])
+        result: list[tuple[Any, str]] = []
+        seen_values: list[Any] = []
+        for choices in raw_lists:
+            for item in choices:
+                if not isinstance(item, Mapping) or item.get("disabled"):
                     continue
-                raw_lists: list[list[Any]] = []
-                offered = meta.get("offered_choices")
-                if isinstance(offered, list):
-                    raw_lists.append(offered)
-                dynamic = meta.get("dynamic_choices")
-                if isinstance(dynamic, Mapping) and isinstance(dynamic.get("choices"), list):
-                    raw_lists.append(dynamic["choices"])
-                result: list[tuple[Any, str]] = []
-                seen_values: list[Any] = []
-                for choices in raw_lists:
-                    for item in choices:
-                        if not isinstance(item, Mapping) or item.get("disabled"):
-                            continue
-                        value = (
-                            item["decoded_value"] if "decoded_value" in item else item.get("value")
-                        )
-                        if value is None or any(
-                            type(existing) is type(value) and existing == value
-                            for existing in seen_values
-                        ):
-                            continue
-                        seen_values.append(value)
-                        label = str(item.get("label") or value)
-                        result.append((value, label))
-                return result
-        return []
+                value = item.get("value")
+                if value is None or any(
+                    type(existing) is type(value) and existing == value for existing in seen_values
+                ):
+                    continue
+                seen_values.append(value)
+                label = str(item.get("label") or value)
+                result.append((value, label))
+        return result
 
     def field_range(
         self, topic: str, field: str

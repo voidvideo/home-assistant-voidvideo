@@ -1,5 +1,6 @@
 {
   "config": {
+    "flow_title": "{name} ({host})",
     "step": {
       "user": {
         "title": "Connect to VoidVideo",
@@ -8,7 +9,16 @@
           "host": "Host",
           "port": "Port",
           "use_tls": "Use HTTPS / WSS",
+          "api_token": "API Bearer token (optional)",
           "name": "Device name"
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "Add discovered VoidVideo processor",
+        "description": "Found a VoidVideo processor at {host}:{port}.",
+        "data": {
+          "name": "Device name",
+          "api_token": "API Bearer token (optional)"
         }
       },
       "reconfigure": {
@@ -17,12 +27,14 @@
         "data": {
           "host": "Host",
           "port": "Port",
-          "use_tls": "Use HTTPS / WSS"
+          "use_tls": "Use HTTPS / WSS",
+          "api_token": "API Bearer token (optional)"
         }
       }
     },
     "error": {
       "cannot_connect": "Could not connect to VoidVideo. Check host, port, and network connectivity.",
+      "invalid_auth": "Authentication failed. Enter a valid API Bearer token.",
       "invalid_host": "Invalid host or URL format.",
       "invalid_response": "Connected host did not return a valid VoidVideo health response.",
       "unknown": "Unexpected error while connecting to VoidVideo."

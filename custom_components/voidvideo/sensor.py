@@ -268,10 +268,8 @@ def _metering_value(c: VoidVideoCoordinator, field: str) -> float | None:
 
 def _transfer_label(c: VoidVideoCoordinator, field: str) -> str | None:
     val = c.get_field(TOPIC_RENDER, field)
-    if isinstance(val, int):
-        return TRANSFER_LABELS.get(val, f"Unknown ({val})")
     if isinstance(val, str) and val:
-        return val
+        return TRANSFER_LABELS.get(val, val)
     return None
 
 
