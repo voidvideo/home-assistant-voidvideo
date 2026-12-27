@@ -14,6 +14,14 @@ import pytest
 
 from tests.test_entities import _install_ha_stubs
 
+try:
+    import aiohttp as _aiohttp  # noqa: F401
+    import voidvideo_client.validation as _vc_val  # noqa: F401
+
+    HAS_REAL_CLIENT = True
+except ImportError:
+    HAS_REAL_CLIENT = False
+
 _install_ha_stubs()
 
 from voidvideo_client import ProtocolError, TransportError  # noqa: E402
@@ -31,11 +39,6 @@ from custom_components.voidvideo.const import (  # noqa: E402
 )
 from custom_components.voidvideo.coordinator import VoidVideoCoordinator  # noqa: E402
 from custom_components.voidvideo.sensor import SENSORS, VoidVideoSensor  # noqa: E402
-
-HAS_REAL_CLIENT = (
-    importlib.util.find_spec("voidvideo_client.validation") is not None
-    and importlib.util.find_spec("aiohttp") is not None
-)
 
 
 class _TestableConfigFlow(config_flow.VoidVideoConfigFlow):
