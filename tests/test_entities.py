@@ -182,7 +182,12 @@ def _install_ha_stubs() -> None:
     rem.RemoteEntity = type("RemoteEntity", (), {})
     sys.modules["homeassistant.components.remote"] = rem
 
-    # voidvideo_client stub when running without PyPI package installed yet
+    # Use the real voidvideo_client package when installed; otherwise install stubs
+    # so standalone lint/unit CI can run before a new PyPI release is published.
+    try:
+        import voidvideo_client  # noqa: F401
+    except ImportError:
+        pass
     if "voidvideo_client" not in sys.modules:
         vc = types.ModuleType("voidvideo_client")
 
@@ -416,7 +421,8 @@ def _make_coordinator() -> tuple[VoidVideoCoordinator, _FakeBus]:
         TOPIC_CONFIG_VIDEO: {"deband_enabled": False, "frame_mixer": "oversample"},
         TOPIC_CONFIG_TONE_MAPPING_SLOT: "net.voidvideo.tonemap.bright",
         TOPIC_UPDATE: {"channel": "develop", "update_pending": False, "available_updates": 0},
-        TOPIC_DIAG_STATS: {"render_fps": 23.976, "dropped_frames": 2, "latency_ms": 18.4},
+        # Wire u64 counters (such as dropped_frames) serialize as decimal strings in JSON.
+        TOPIC_DIAG_STATS: {"render_fps": 23.976, "dropped_frames": "2", "latency_ms": 18.4},
         TOPIC_SYSTEM_POWER: {
             "active": None,
             "restart": {"permission": "allowed"},
@@ -445,6 +451,7 @@ def test_sensors_and_binary_sensors_reflect_live_state() -> None:
     assert sensors["active_screen_preset"].native_value == "2.39 Scope"
     assert sensors["output_display_mode"].native_value == "3840x2160 @ 23.976 Hz"
     assert sensors["dropped_frames"].native_value == 2
+    assert type(sensors["dropped_frames"].native_value) is int
 
 
 @pytest.mark.asyncio

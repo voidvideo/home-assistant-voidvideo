@@ -278,6 +278,20 @@ def _round_stat(c: VoidVideoCoordinator, field: str, digits: int = 2) -> float |
     return round(float(val), digits) if isinstance(val, (int, float)) else None
 
 
+def _int_stat(c: VoidVideoCoordinator, field: str) -> int | None:
+    val = c.get_field(TOPIC_DIAG_STATS, field)
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        try:
+            return int(val)
+        except ValueError:
+            return None
+    return None
+
+
 SENSORS: tuple[VoidVideoSensorDescription, ...] = (
     VoidVideoSensorDescription(
         key="signal_format",
@@ -463,7 +477,7 @@ SENSORS: tuple[VoidVideoSensorDescription, ...] = (
         state_class=SensorStateClass.TOTAL_INCREASING,
         entity_category=EntityCategory.DIAGNOSTIC,
         topics=(TOPIC_DIAG_STATS,),
-        value_fn=lambda c: c.get_field(TOPIC_DIAG_STATS, "dropped_frames"),
+        value_fn=lambda c: _int_stat(c, "dropped_frames"),
     ),
     VoidVideoSensorDescription(
         key="render_latency_ms",
